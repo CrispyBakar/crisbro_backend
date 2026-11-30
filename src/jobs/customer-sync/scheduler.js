@@ -1,20 +1,7 @@
 const { syncQueue, pointQueue } = require("../../lib/queue");
 
-async function registerCustomerSyncScheduler() {
-  await syncQueue.removeJobScheduler("customer-sync-every-minute");
-
-  return syncQueue.upsertJobScheduler(
-    "customer-sync-every-minute",
-    { every: 5 * 60_000 },
-    {
-      name: "customer-sync",
-      data: {},
-      opts: {
-        removeOnComplete: 100,
-        removeOnFail: 100,
-      },
-    },
-  );
+async function removeLegacyCustomerSyncScheduler() {
+  return syncQueue.removeJobScheduler("customer-sync-every-minute");
 }
 
 async function registeredCustomerSyncPointHistory() {
@@ -36,6 +23,6 @@ async function registeredCustomerSyncPointHistory() {
 }
 
 module.exports = {
-  registerCustomerSyncScheduler,
+  removeLegacyCustomerSyncScheduler,
   registeredCustomerSyncPointHistory,
 };

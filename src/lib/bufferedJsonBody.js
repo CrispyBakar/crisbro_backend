@@ -30,6 +30,7 @@ function createBufferedJsonBodyParser({ limitBytes }) {
 
     try {
       req.body = JSON.parse(raw.toString("utf8"));
+      req.rawBody = raw;
     } catch {
       return res.status(400).json({ message: "Body JSON tidak valid" });
     }

@@ -47,6 +47,7 @@ function createCorsPolicy({
     "https://crisbro.netlify.app",
     "https://crisbrobackend.netlify.app",
     "https://staging-crisbro-frontend.vercel.app",
+    "https://gateway.crisbar.id",
     ...String(corsOrigins || "").split(","),
   ];
   const allowedOrigins = new Set(

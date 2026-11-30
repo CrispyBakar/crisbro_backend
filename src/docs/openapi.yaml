@@ -3999,8 +3999,11 @@ components:
           type: string
           nullable: true
         sale_transaction_id:
-          type: integer
+          oneOf:
+            - type: integer
+            - type: string
           nullable: true
+          description: ID transaksi, berupa string desimal jika melebihi batas integer aman JavaScript.
         sales_return_id:
           type: integer
           nullable: true
@@ -5393,6 +5396,7 @@ components:
                 example: CB7BE99F
               customer:
                 type: object
+                nullable: true
                 properties:
                   customer_id:
                     type: string
@@ -5434,9 +5438,11 @@ components:
           type: string
           format: uuid
         runchise_id:
-          type: integer
+          oneOf:
+            - type: integer
+            - type: string
           nullable: true
-          description: ID transaksi di Runchise (unique key upsert)
+          description: ID transaksi Runchise, berupa string desimal jika melebihi batas integer aman JavaScript.
         runchise_brand_id:
           type: integer
           nullable: true

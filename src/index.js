@@ -34,6 +34,7 @@ const { createBufferedJsonBodyParser } = require("./lib/bufferedJsonBody");
 const requireDocsAccess = require("./middleware/docsAccess");
 const docsContentSecurityPolicy = require("./middleware/docsCsp");
 const csrfProtection = require("./middleware/csrfProtection");
+const runchiseWebhook = require("./routes/runchiseWebhook.routes");
 
 // Routes (modular API)
 const allRouter = require("./routes/routes");
@@ -70,9 +71,18 @@ app.use(cors(corsPolicy.corsOptions));
 
 // Limit Request Body
 const JSON_BODY_LIMIT_BYTES = 100 * 1024;
-app.use(express.json({ limit: JSON_BODY_LIMIT_BYTES }));
+app.use(express.json({
+  limit: JSON_BODY_LIMIT_BYTES,
+  verify(req, _res, buffer) {
+    req.rawBody = buffer;
+  },
+}));
+
 // Netlify Functions: body datang sudah ter-buffer dan dilewati express.json()
 app.use(createBufferedJsonBodyParser({ limitBytes: JSON_BODY_LIMIT_BYTES }));
+
+// Webhook memakai signature sendiri. Body mentah tersedia setelah kedua parser.
+app.use("/api/webhook-runchise", runchiseWebhook);
 
 // CSRF Protection
 app.use(csrfProtection);

@@ -2,7 +2,6 @@
 //
 // Pemakaian:
 //   node scripts/reset-queue.js                 -> kosongkan semua queue
-//   node scripts/reset-queue.js --run           -> kosongkan + langsung enqueue 1 job customer-sync
 //   node scripts/reset-queue.js --run-daily     -> kosongkan + langsung enqueue 1 job customer-point-daily
 //   node scripts/reset-queue.js --run-product   -> kosongkan + langsung enqueue 1 job product-sync
 //   node scripts/reset-queue.js --checkpoint    -> juga hapus checkpoint sale_transactions (sync ulang dari awal)
@@ -27,11 +26,6 @@ async function main() {
       where: { job_category: "sale_transactions" },
     });
     console.log(`${count} checkpoint sale_transactions dihapus.`);
-  }
-
-  if (args.includes("--run")) {
-    const job = await syncQueue.add("customer-sync", {});
-    console.log(`Job customer-sync ${job.id} ditambahkan.`);
   }
 
   if (args.includes("--run-daily")) {

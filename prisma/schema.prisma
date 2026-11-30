@@ -225,8 +225,8 @@ model RewardsCatalog {
 
 model SaleTransaction {
   transaction_id                String    @id @default(uuid())
-  customer_id                   String
-  runchise_id                   Int?      @unique
+  customer_id                   String?
+  runchise_id                   BigInt?   @unique
   runchise_brand_id             Int?
   runchise_sales_no             String?
   runchise_customer_id          Int?
@@ -250,7 +250,14 @@ model SaleTransaction {
   redeemed_point                String?
   total_point                   Int?
   point_from_transaction        Int?
-  customer                      Customer  @relation(fields: [customer_id], references: [customer_id])
+  status                        String?
+  void_date                     DateTime?
+  void_reason                   String?
+  total_refund                  Float?
+  total_gross_refund            Float?
+  sales_returns                 Json?
+  runchise_webhook_at           DateTime?
+  customer                      Customer? @relation(fields: [customer_id], references: [customer_id], onDelete: Restrict)
   location                      Location? @relation(fields: [location_id], references: [location_id])
 
   @@index([location_id])
@@ -408,7 +415,7 @@ model CustomerPointHistory {
   point_snapshot            Int?
   point                     Int?
   sale_transaction_uuid     String?
-  sale_transaction_id       Int?
+  sale_transaction_id       BigInt?
   sales_return_id           Int?
   void_by                   String?
   void_id                   Int?

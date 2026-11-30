@@ -42,7 +42,8 @@ Buat file `.env` di root folder backend. Jangan commit file ini.
 | `DATABASE_URL` | Koneksi Postgres untuk aplikasi (Supabase transaction pooler, port 6543) |
 | `DIRECT_URL` | Koneksi Postgres session-mode (port 5432). Dipakai untuk migration dan advisory lock — tanpa ini lock fail-closed |
 | `JWT_SECRET` | Secret penandatanganan JWT. Gunakan nilai acak yang panjang |
-| `RUNCHISE_API_KEY` | API key Runchise |
+| `RUNCHISE_API_KEY` | API key untuk request ke Runchise |
+| `SALE_TRANSACTION_WEBHOOK_SECRET` | Secret HMAC khusus webhook sale transaction, dibagikan ke pengirim |
 | `FRONTEND_URL` | Origin frontend; otomatis masuk allowlist CORS |
 
 ### Integrasi
@@ -109,17 +110,54 @@ Skema ada di [prisma/schema.prisma](prisma/schema.prisma), diagram ERD di
 
 ## Background Worker
 
-`npm run worker:customer-sync` mendaftarkan dua job scheduler BullMQ. ID
-scheduler tetap, jadi restart tidak membuat jadwal ganda. Keduanya memakai
-concurrency 1.
+`npm run worker:customer-sync` menjalankan dua worker BullMQ dengan concurrency
+1 per worker. Saat mulai, proses menghapus jadwal polling transaksi lama dan
+mendaftarkan jadwal refresh poin harian.
 
 | Queue | Jadwal | Isi pekerjaan |
 | --- | --- | --- |
-| `customer-sync` | tiap 5 menit | Tarik sale transaction baru dari Runchise per lokasi (mulai dari checkpoint di `SyncCheckpoints`), update data customer terkait, sinkronkan status promo & promo code, lalu simpan checkpoint baru |
+| `customer-sync` | Webhook `sale_transaction` | Sinkronkan customer dan poin saat `created`. Simpan perubahan transaksi saat `void`, `refund_4`, atau `refund_void_2` |
 | `customer-point-daily` | `0 1 * * *` (01:00) | Refresh data & poin seluruh customer aktif yang sudah terhubung ke Runchise, lalu update riwayat poin |
 
 `npm run dev` hanya menjalankan API — worker harus dijalankan dan dijaga
 hidup sendiri.
+
+### Webhook sale transaction Runchise
+
+Setel `SALE_TRANSACTION_WEBHOOK_SECRET` ke nilai yang sama pada API dan pengirim, lalu arahkan webhook ke
+`POST /api/webhook-runchise/sale-transactions` dengan
+`Content-Type: application/json`. Header `x-signature` berisi HMAC-SHA256
+dalam hex huruf kecil, dihitung dari byte body mentah persis seperti dikirim.
+Ganti semua proses worker versi lama sebelum mengaktifkan pengiriman webhook.
+
+Contoh payload minimum
+
+```json
+{
+  "type": "sale_transaction",
+  "event": "created",
+  "data": {
+    "id": 206367323,
+    "customer_phone_number": null,
+    "applied_promos": []
+  }
+}
+```
+
+Payload lengkap juga diterima. Untuk `created`, nomor HP kosong atau tanpa
+customer lokal melewati update customer. Event `void`, `refund_4`, dan
+`refund_void_2` memperbarui transaksi dengan ID Runchise yang sama, atau
+membuat transaksi dari payload jika belum ada. Kolom yang tidak dikirim tetap
+dipertahankan. Transaksi baru dapat disimpan tanpa relasi customer.
+ID transaksi disimpan sebagai `BIGINT`. Kirim `data.id` sebagai string desimal
+jika nilainya melebihi batas integer aman JavaScript (`9007199254740991`).
+
+Event yang berhasil masuk antrean mendapat respons `200` dengan body kosong.
+Signature yang hilang atau tidak valid juga mendapat `200` dengan body kosong
+dan event diabaikan. Pengiriman ulang dideduplikasi
+selama job masih tersimpan. Job gagal dicoba hingga lima kali dan dapat
+diulang lewat BullMQ selama masih tersimpan. Jalankan migrasi database sebelum
+menjalankan worker versi ini.
 
 ## Autentikasi & Keamanan Request
 

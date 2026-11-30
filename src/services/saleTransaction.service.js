@@ -3,6 +3,8 @@ const prisma = require("../lib/prisma");
 const { parseDate } = require("../utils/datetime");
 const { withDbRetry } = require("../lib/dbRetry");
 const { withRunchiseRetry } = require("../lib/runchiseRetry");
+const { normalizePhone, phoneVariants } = require("../lib/phoneNumber");
+const { parseSaleTransactionId, saleTransactionIdForJson } = require("../lib/saleTransactionId");
 const {
   withDistributedCronLock,
   RUNCHISE_CRON_LOCK_IDS,
@@ -36,9 +38,94 @@ function toNullableString(value) {
 function toProducts(sale_detail_transactions) {
   if (!Array.isArray(sale_detail_transactions)) return null;
   const products = sale_detail_transactions.flatMap(
-    (transaction) => transaction.product_id,
+    (transaction) => transaction?.product_id ?? [],
   );
   return products.length > 0 ? products : null;
+}
+
+async function findWebhookCustomerId(transaction) {
+  const runchiseId = toNullableInt(transaction.customer_id);
+  if (runchiseId !== null) {
+    const customer = await prisma.customer.findFirst({
+      where: { runchise_id: runchiseId },
+      select: { customer_id: true },
+    });
+    if (customer) return customer.customer_id;
+  }
+
+  const phone = transaction.customer_phone_number;
+  const normalized = normalizePhone(phone);
+  if (!normalized) return null;
+
+  const matches = await prisma.customer.findMany({
+    where: {
+      OR: [
+        { normalized_phone_number: normalized },
+        { phone_number: { in: [...phoneVariants(normalized), `+62${normalized}`, phone] } },
+      ],
+    },
+    select: { customer_id: true },
+    take: 2,
+  });
+  return matches.length === 1 ? matches[0].customer_id : null;
+}
+
+async function upsertSaleTransactionFromWebhook(transaction, eventTime) {
+  const transactionId = parseSaleTransactionId(transaction.id);
+  if (transactionId === null) throw new Error("ID transaksi Runchise tidak valid");
+  const locationId = toNullableInt(transaction.location_id);
+  const location = locationId === null
+    ? null
+    : await createLocationCache().findByRunchiseId(locationId);
+  const customerId = await findWebhookCustomerId(transaction);
+
+  // Event parsial hanya mengganti kolom yang dikirim.
+  const data = { runchise_webhook_at: eventTime };
+  const set = (field, value, parse) => {
+    if (value !== undefined) data[field] = parse(value);
+  };
+  set("runchise_brand_id", transaction.brand_id, toNullableInt);
+  set("runchise_sales_no", transaction.sales_no, toNullableString);
+  set("runchise_customer_id", transaction.customer_id, toNullableInt);
+  set("runchise_location_id", transaction.location_id, toNullableInt);
+  set("gross_sales", transaction.gross_sales, toNullableFloat);
+  set("net_sales", transaction.net_sales, toNullableFloat);
+  set("location_name", transaction.location_name, toNullableString);
+  set("order_type_name", transaction.order_type_name, toNullableString);
+  set("subtotal", transaction.subtotal, toNullableFloat);
+  set("net_sales_after_tax", transaction.net_sales_after_tax, toNullableFloat);
+  set("sales_time", transaction.sales_time, parseDate);
+  set("note", transaction.note, toNullableString);
+  set("products", transaction.sale_detail_transactions, (items) => toProducts(items) ?? Prisma.DbNull);
+  set("status", transaction.status, toNullableString);
+  set("void_date", transaction.void_date, parseDate);
+  set("void_reason", transaction.void_reason, toNullableString);
+  set("total_refund", transaction.total_refund, toNullableFloat);
+  set("total_gross_refund", transaction.total_gross_refund, toNullableFloat);
+  set("sales_returns", transaction.sales_returns, (returns) => returns ?? Prisma.DbNull);
+
+  const inserted = await prisma.saleTransaction.createMany({
+    data: {
+      ...data,
+      runchise_id: transactionId,
+      customer_id: customerId,
+      location_id: location?.location_id,
+    },
+    skipDuplicates: true,
+  });
+  if (inserted.count) return inserted;
+
+  // Retry event lama tidak boleh menimpa snapshot webhook yang lebih baru.
+  return prisma.saleTransaction.updateMany({
+    where: {
+      runchise_id: transactionId,
+      OR: [
+        { runchise_webhook_at: null },
+        { runchise_webhook_at: { lte: eventTime } },
+      ],
+    },
+    data: { ...data, location_id: location?.location_id },
+  });
 }
 
 // Satu customer biasanya bertransaksi di sedikit outlet, jadi lookup lokasi
@@ -79,7 +166,7 @@ function buildSaleTransactionData(customer, location, transaction) {
   return {
     customer_id: customer.customer_id,
     location_id: location.location_id,
-    runchise_id: Number(transaction.id),
+    runchise_id: parseSaleTransactionId(transaction.id),
     runchise_brand_id: toNullableInt(transaction.brand_id),
     runchise_sales_no: toNullableString(transaction.sales_no),
     runchise_customer_id: toNullableInt(transaction.customer_id),
@@ -105,6 +192,31 @@ function buildSaleTransactionData(customer, location, transaction) {
     // Kolom bertipe TEXT sejak migration 20260925034037_modifiy_sale_transaction.
     loyalty_discount_fee: toNullableString(transaction.loyalty_discount_fee),
   };
+}
+
+async function syncSaleTransactionFromRunchise(customer, transactionId) {
+  const runchiseId = parseSaleTransactionId(transactionId);
+  if (runchiseId === null) throw new Error("ID transaksi Runchise tidak valid");
+  const transaction = await withRunchiseRetry(() =>
+    getDetailSaleTransaction(transactionId),
+  );
+  if (parseSaleTransactionId(transaction?.id) !== runchiseId) {
+    throw new Error(`Detail transaksi Runchise ${transactionId} tidak valid`);
+  }
+
+  const location = await createLocationCache().findByRunchiseId(
+    transaction.location_id,
+  );
+  if (!location) {
+    throw new Error(`Outlet Runchise ${transaction.location_id} tidak ditemukan`);
+  }
+
+  const data = buildSaleTransactionData(customer, location, transaction);
+  await prisma.saleTransaction.upsert({
+    where: { runchise_id: runchiseId },
+    create: data,
+    update: data,
+  });
 }
 
 // Menarik seluruh sale transaction milik seorang customer dari Runchise lalu
@@ -153,7 +265,7 @@ async function generateSaleTransactionsFromRunchise(customer_id) {
   for (const transaction of transactions) {
     // id transaksi dipakai sebagai unique key upsert; tanpa itu baris tidak
     // bisa disimpan secara idempoten.
-    if (!transaction.id || !Number.isFinite(Number(transaction.id))) {
+    if (parseSaleTransactionId(transaction.id) === null) {
       summary.skipped_missing_runchise_id += 1;
       console.warn(
         `Transaction without runchise id (sales_no: ${transaction.sales_no}), skip`,
@@ -217,14 +329,11 @@ async function syncSaleTransactionsForCustomer(customer, context) {
 
   const pendingIds = [];
   for (const trx of summaries) {
-    // Runchise dapat mengirim id sebagai string, sedangkan kolom runchise_id
-    // bertipe Int; tanpa normalisasi, pengecekan Set di bawah tidak pernah
-    // cocok dan seluruh detail ditarik ulang setiap run.
-    const runchiseId = Number(trx.id);
+    const runchiseId = parseSaleTransactionId(trx.id);
 
     // id transaksi dipakai sebagai unique key; tanpa itu baris tidak bisa
     // disimpan secara idempoten.
-    if (!trx.id || !Number.isInteger(runchiseId)) {
+    if (runchiseId === null) {
       summary.skipped_missing_runchise_id += 1;
       console.warn(
         `Transaction without runchise id (sales_no: ${trx.sales_no}), skip`,
@@ -261,7 +370,7 @@ async function syncSaleTransactionsForCustomer(customer, context) {
       summary.failed_transactions += 1;
       recordError(summary, {
         customer_id: customer.customer_id,
-        runchise_transaction_id: runchiseId,
+        runchise_transaction_id: saleTransactionIdForJson(runchiseId),
         message:
           result.status === "rejected"
             ? result.reason?.message
@@ -271,6 +380,15 @@ async function syncSaleTransactionsForCustomer(customer, context) {
     }
 
     const transaction = result.value;
+    if (parseSaleTransactionId(transaction.id) !== runchiseId) {
+      summary.failed_transactions += 1;
+      recordError(summary, {
+        customer_id: customer.customer_id,
+        runchise_transaction_id: saleTransactionIdForJson(runchiseId),
+        message: "ID detail transaksi Runchise tidak cocok",
+      });
+      return;
+    }
     const location = locationByRunchiseId.get(Number(transaction.location_id));
 
     if (!location) {
@@ -455,7 +573,7 @@ async function backfillSaleTransactionPoints({ dryRun = false, limit } = {}) {
           summary.failed_transactions += 1;
           recordError(summary, {
             transaction_id: row.transaction_id,
-            runchise_transaction_id: row.runchise_id,
+            runchise_transaction_id: saleTransactionIdForJson(row.runchise_id),
             message: error.message,
           });
         }
@@ -500,7 +618,10 @@ async function listSaleTransactionsByCustomerId(customer_id, query = {}) {
     ]);
 
     return {
-      data: transactions,
+      data: transactions.map((transaction) => ({
+        ...transaction,
+        runchise_id: saleTransactionIdForJson(transaction.runchise_id),
+      })),
       meta: {
         page: Number(page),
         limit: Number(limit),
@@ -514,6 +635,8 @@ async function listSaleTransactionsByCustomerId(customer_id, query = {}) {
 }
 
 module.exports = {
+  upsertSaleTransactionFromWebhook,
+  syncSaleTransactionFromRunchise,
   generateSaleTransactionsFromRunchise,
   generateAllSaleTransactionsFromRunchise,
   backfillSaleTransactionPoints,

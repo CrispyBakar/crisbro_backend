@@ -15,7 +15,7 @@ const { generateRandomUniqueCode } = require("../utils/generateReferralCode");
 dotenv.config();
 
 const runchiseClient = axios.create({
-  baseURL: "https://runchise-api.crispybakar.biz/api/public",
+  baseURL: "https://gateway.crisbar.id/api/public",
   timeout: 60000, // 60 detik
   headers: {
     Accept: "application/json",
@@ -606,11 +606,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function retryRunchiseRequest(fn, {
-  retries = 3,
-  baseDelayMs = 1000,
-  label = "runchise",
-} = {}) {
+async function retryRunchiseRequest(
+  fn,
+  { retries = 3, baseDelayMs = 1000, label = "runchise" } = {},
+) {
   let lastError;
 
   for (let attempt = 1; attempt <= retries + 1; attempt++) {
@@ -642,7 +641,6 @@ async function deactivatePromoCode(runchise_promo_id, runchise_promo_code_id) {
     );
     return res.status === 204 ? true : null;
   } catch (error) {
-
     if (axios.isAxiosError(error)) {
       const message = error.response?.data?.errors
         ? JSON.stringify(error.response.data.errors)

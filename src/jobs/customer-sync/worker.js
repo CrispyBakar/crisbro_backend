@@ -2,13 +2,12 @@ require("dotenv").config({ quiet: true });
 
 const { Worker } = require("bullmq");
 const {
-  registerCustomerSyncScheduler,
+  removeLegacyCustomerSyncScheduler,
   registeredCustomerSyncPointHistory,
 } = require("./scheduler");
 const { connection } = require("../../lib/redis");
 const prisma = require("../../lib/prisma");
 const {
-  getListSaleTransactionSummary,
   findCustomerByPhone,
   getPromo,
   getListPromoCodes,
@@ -17,131 +16,77 @@ const {
   updateCustomerPointHistory,
 } = require("../../services/customer.service");
 const { customerProcessHandler } = require("./customerProcess");
+const { runWebhookStep, describeWebhookError } = require("./webhookError");
+const {
+  upsertSaleTransactionFromWebhook,
+} = require("../../services/saleTransaction.service");
 const { withRunchiseRetry } = require("../../lib/runchiseRetry");
 const { parseDate } = require("../../utils/datetime");
 
 const worker = new Worker(
   "customer-sync",
   async (job) => {
-    // 1. Ambil semua checkpoint per lokasi untuk kategori ini
-    const checkpoints = await prisma.syncCheckpoints.findMany({
-      where: { job_category: "sale_transactions" },
-    });
-
-    const lastIdsByLocation = Object.fromEntries(
-      checkpoints.map((c) => [c.runchise_location_id, c.last_sync_id]),
-    );
-
-    // 2. Ambil transaksi baru dari runchise (per lokasi, berhenti di checkpoint masing-masing)
-    const { sale_transactions: transactions, lastIdsByLocation: newLastIds } =
-      await withRunchiseRetry(() =>
-        getListSaleTransactionSummary(lastIdsByLocation),
+    const changeJobs = [
+      "sale-transaction-void",
+      "sale-transaction-refund_4",
+      "sale-transaction-refund_void_2",
+    ];
+    if (changeJobs.includes(job.name)) {
+      const { transaction, time } = job.data;
+      await runWebhookStep("Simpan perubahan sale transaction", () =>
+        upsertSaleTransactionFromWebhook(
+          transaction,
+          parseDate(time) ?? new Date(job.timestamp),
+        ),
       );
+      return { transactionId: transaction.id };
+    }
+    if (job.name !== "sale-transaction-created") return { skipped: true };
 
-    console.log(
-      `[customer-sync] Discover Transactions: ${transactions.length}`,
-    );
+    const transaction = job.data;
+    const updated = await customerProcessHandler(transaction);
 
-    if (transactions.length === 0) return { processed: 0 };
-
-    // 3. Customer Sync
-    await customerProcessHandler(transactions);
-
-    // 4. Promo Sync
-    const transactionsWithPromo = transactions.filter(
-      (t) => t.applied_promos && t.applied_promos.length > 0,
-    );
-
-    const promoIds = transactionsWithPromo.flatMap((t) =>
-      t.applied_promos.map((p) => p.id),
-    );
-
+    const promoIds = (transaction.applied_promos ?? []).map(({ id }) => id);
     const promos = await prisma.promo.findMany({
       where: { runchise_id: { in: promoIds } },
     });
 
-    const { default: pLimit } = await import("p-limit");
-    const limit = pLimit(5); // maksimal 5 request paralel ke API eksternal
+    for (const promo of promos) {
+      const data = await runWebhookStep(
+        `Ambil promo Runchise ${promo.runchise_id}`,
+        () => withRunchiseRetry(() => getPromo(promo.runchise_id)),
+      );
+      await prisma.promo.update({
+        where: { promo_id: promo.promo_id },
+        data: { status: data.status },
+      });
 
-    await Promise.all(
-      promos.map((promo) =>
-        limit(async () => {
-          try {
-            const data = await getPromo(promo.runchise_id);
-
-            await prisma.promo.update({
-              where: { promo_id: promo.promo_id },
-              data: { status: data.status },
-            });
-
-            const promoCodes = await getListPromoCodes(promo.runchise_id);
-
-            for (const promoCode of promoCodes) {
-              try {
-                await prisma.promoCode.update({
-                  where: { runchise_id: promoCode.id },
-                  data: {
-                    status: promoCode.status,
-                    // Tanpa ini jumlah pemakaian tetap 0 walau kodenya sudah
-                    // dipakai di kasir. undefined: kolomnya tidak diubah.
-                    number_of_usage:
-                      promoCode.number_of_usage == null
-                        ? undefined
-                        : Number(promoCode.number_of_usage),
-                    // Runchise mengirim null untuk kode yang belum dipakai /
-                    // belum dinonaktifkan; new Date(null) akan tersimpan
-                    // sebagai 1 Januari 1970.
-                    last_usage: promoCode.last_usage
-                      ? parseDate(promoCode.last_usage)
-                      : null,
-                    deactivate_at: promoCode.deactivate_at
-                      ? parseDate(promoCode.deactivate_at)
-                      : null,
-                    deactivate_reason: promoCode.deactivate_reason,
-                  },
-                });
-              } catch (error) {
-                console.error(
-                  `Gagal update sync promo code ${promoCode.id}, error: ${error.message}`,
-                );
-              }
-            }
-          } catch (error) {
-            console.error(
-              `Gagal sync update promo ${promo.promo_id}:`,
-              error.message,
-            );
-          }
-        }),
-      ),
-    );
-
-    // 5. Save Checkpoint — per lokasi, pakai upsert
-    await Promise.all(
-      Object.entries(newLastIds).map(([location_id, last_sync_id]) =>
-        prisma.syncCheckpoints.upsert({
-          where: {
-            job_category_runchise_location_id: {
-              job_category: "sale_transactions",
-              runchise_location_id: Number(location_id),
-            },
+      const promoCodes = await runWebhookStep(
+        `Ambil kode promo Runchise ${promo.runchise_id}`,
+        () => withRunchiseRetry(() => getListPromoCodes(promo.runchise_id)),
+      );
+      for (const promoCode of promoCodes) {
+        await prisma.promoCode.updateMany({
+          where: { runchise_id: promoCode.id },
+          data: {
+            status: promoCode.status,
+            number_of_usage:
+              promoCode.number_of_usage == null
+                ? undefined
+                : Number(promoCode.number_of_usage),
+            last_usage: promoCode.last_usage
+              ? parseDate(promoCode.last_usage)
+              : null,
+            deactivate_at: promoCode.deactivate_at
+              ? parseDate(promoCode.deactivate_at)
+              : null,
+            deactivate_reason: promoCode.deactivate_reason,
           },
-          update: { last_sync_id },
-          create: {
-            job_category: "sale_transactions",
-            runchise_location_id: Number(location_id),
-            last_sync_id,
-          },
-        }),
-      ),
-    );
+        });
+      }
+    }
 
-    console.info(
-      "Success worker customer-sync from transactions. Transactions length: ",
-      transactions.length,
-    );
-
-    return { processed: transactions.length };
+    return { updated };
   },
   {
     connection,
@@ -252,15 +197,31 @@ worker.on("error", (error) => {
   console.error("Customer sync worker error:", error);
 });
 
-worker.on("failed", (job, error) => {
-  console.error(`Customer sync job ${job?.id} gagal:`, error);
+worker.on("completed", (job, result) => {
+  if (result?.skipped) return;
+  console.info("[sale-webhook] Worker selesai memproses event", {
+    job: job.name,
+    jobId: job.id,
+    transactionId: result?.transactionId ?? job.data.id,
+    customersUpdated: result?.updated,
+  });
 });
 
-registerCustomerSyncScheduler()
+worker.on("failed", (job, error) => {
+  console.error("[sale-webhook] Worker gagal memproses event", {
+    job: job?.name,
+    jobId: job?.id,
+    transactionId: job?.data?.transaction?.id ?? job?.data?.id,
+    attemptsMade: job?.attemptsMade,
+    ...describeWebhookError(error),
+  });
+});
+
+removeLegacyCustomerSyncScheduler()
   .then(() => {
-    console.log("Customer sync scheduler aktif setiap 5 menit.");
+    console.log("Worker webhook sale transaction aktif.");
   })
   .catch((error) => {
-    console.error("Gagal mendaftarkan customer sync scheduler:", error);
+    console.error("Gagal menghapus scheduler polling customer sync:", error);
     process.exit(1);
   });

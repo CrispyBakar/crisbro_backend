@@ -1,6 +1,7 @@
 const prisma = require("../lib/prisma");
 const { parseDate } = require("../utils/datetime");
 const { normalizePhone, phoneVariants } = require("../lib/phoneNumber");
+const { parseSaleTransactionId, saleTransactionIdForJson } = require("../lib/saleTransactionId");
 const { withDbRetry } = require("../lib/dbRetry");
 const { withRunchiseRetry } = require("../lib/runchiseRetry");
 const {
@@ -351,7 +352,7 @@ async function updateCustomerById(customer_id, payload) {
   }
 }
 
-async function updateCustomerPointHistory(customer_id) {
+async function updateCustomerPointHistory(customer_id, runchiseId) {
   try {
     if (!customer_id) throw new Error("Customer ID must be required");
 
@@ -364,7 +365,7 @@ async function updateCustomerPointHistory(customer_id) {
     if (!customer) throw new Error("Customer not found");
 
     const histories = await withRunchiseRetry(() =>
-      getListCustomerPointHistory(customer.runchise_id),
+      getListCustomerPointHistory(runchiseId ?? customer.runchise_id),
     );
 
     if (histories.length === 0) return;
@@ -379,7 +380,7 @@ async function updateCustomerPointHistory(customer_id) {
         point_snapshot: history.point_snapshot,
         point: history.point,
         sale_transaction_uuid: history.sale_transaction_uuid,
-        sale_transaction_id: history.sale_transaction_id,
+        sale_transaction_id: parseSaleTransactionId(history.sale_transaction_id),
         sales_return_id: history.sales_return_id,
         void_by: history.void_by,
         void_id: history.void_id,
@@ -477,7 +478,10 @@ async function listCustomerPointHistory(customer_id, query = {}) {
     ]);
 
     return {
-      data: histories,
+      data: histories.map((history) => ({
+        ...history,
+        sale_transaction_id: saleTransactionIdForJson(history.sale_transaction_id),
+      })),
       meta: {
         page: Number(page),
         limit: Number(limit),
