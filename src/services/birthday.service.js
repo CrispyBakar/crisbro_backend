@@ -135,9 +135,27 @@ async function sendBirthdayGreetings({ now = new Date() } = {}) {
 // Simpan data dan berikan voucher untuk customer yang berulang tahun.
 // Function ini mencari promo_code dengan promo_type 'birthday_promo',
 // lalu membuat record di tabel UserBirthdayTreat.
-async function handleBirthdayCustomer(customer) {
-  const now = new Date();
-  const parts = getWibDateParts(now);
+async function handleBirthdayCustomer(
+  customer,
+  parts = getWibDateParts(new Date()),
+) {
+  const treatKey = {
+    customer_id: customer.customer_id,
+    treat_year: parts.year,
+  };
+  const findExistingTreat = () =>
+    prisma.userBirthdayTreat.findUnique({
+      where: { customer_id_treat_year: treatKey },
+      select: { user_birthday_id: true },
+    });
+  const alreadyHasTreat = (treat) => ({
+    customer_id: customer.customer_id,
+    status: "ALREADY_HAS_TREAT",
+    existing_treat_id: treat.user_birthday_id,
+  });
+
+  const existingTreat = await findExistingTreat();
+  if (existingTreat) return alreadyHasTreat(existingTreat);
 
   // Cari promo aktif dengan tipe birthday_promo yang memiliki promo_code tersedia (belum diklaim)
   const birthdayPromoCode = await prisma.promoCode.findFirst({
@@ -177,11 +195,10 @@ async function handleBirthdayCustomer(customer) {
       // Buat record birthday treat untuk customer
       const birthdayTreat = await tx.userBirthdayTreat.create({
         data: {
-          customer_id: customer.customer_id,
+          ...treatKey,
           birthday_date: new Date(
             Date.UTC(parts.year, parts.month - 1, parts.day),
           ),
-          treat_year: parts.year,
           promo_code_id: birthdayPromoCode.promo_code_id,
           status: "pending",
         },
@@ -202,23 +219,15 @@ async function handleBirthdayCustomer(customer) {
       status: result.status,
     };
   } catch (error) {
+    if (error.code === "P2002") {
+      const existingTreat = await findExistingTreat();
+      if (existingTreat) return alreadyHasTreat(existingTreat);
+    }
+
     console.error(
       `[birthday] Gagal membuat birthday treat untuk customer ${customer.customer_id}:`,
       error.message,
     );
-
-    // Jika gagal, coba rollback status promo_code jika sudah ter-update
-    try {
-      await prisma.promoCode.update({
-        where: { promo_code_id: birthdayPromoCode.promo_code_id },
-        data: { is_claimed: false },
-      });
-    } catch (rollbackError) {
-      console.error(
-        `[birthday] Gagal rollback promo_code:`,
-        rollbackError.message,
-      );
-    }
 
     return {
       success: false,
@@ -232,6 +241,7 @@ async function handleBirthdayCustomer(customer) {
 // Proses semua customer yang berulang tahun hari ini dan berikan birthday treat.
 async function processBirthdayTreats({ now = new Date() } = {}) {
   const customers = await findBirthdayCustomers(now);
+  const parts = getWibDateParts(now);
   const results = {
     date: formatWibDate(now),
     total_customers: customers.length,
@@ -242,28 +252,10 @@ async function processBirthdayTreats({ now = new Date() } = {}) {
   };
 
   for (const customer of customers) {
-    // Cek apakah customer sudah mendapat birthday treat untuk tahun ini
-    const parts = getWibDateParts(now);
-    const existingTreat = await prisma.userBirthdayTreat.findFirst({
-      where: {
-        customer_id: customer.customer_id,
-        treat_year: parts.year,
-        status: { in: ["pending", "claimed"] },
-      },
-    });
-
-    if (existingTreat) {
+    const result = await handleBirthdayCustomer(customer, parts);
+    if (result.status === "ALREADY_HAS_TREAT") {
       results.skipped++;
-      results.details.push({
-        customer_id: customer.customer_id,
-        status: "ALREADY_HAS_TREAT",
-        existing_treat_id: existingTreat.user_birthday_id,
-      });
-      continue;
-    }
-
-    const result = await handleBirthdayCustomer(customer);
-    if (result.success) {
+    } else if (result.success) {
       results.success++;
     } else {
       results.failed++;
@@ -517,6 +509,7 @@ async function claimCustomerBirthdayTreat(user_id) {
   }
 
   const now = new Date();
+  let userBirthdayId;
 
   try {
     // Update birthday treat status to claimed
@@ -538,6 +531,8 @@ async function claimCustomerBirthdayTreat(user_id) {
       throw new Error("No pending birthday treat found for this customer");
     }
 
+    userBirthdayId = claimedTreat.user_birthday_id;
+
     // Create a redeem transaction for the birthday treat.
     const redeemTransaction = await prisma.redeemTransaction.create({
       data: {
@@ -549,7 +544,31 @@ async function claimCustomerBirthdayTreat(user_id) {
 
     return claimedTreat;
   } catch (error) {
-    throw new Error(`Failed to claim birthday treat: ${error.message}`);
+    // Fallback delete user birthday claimed
+    if (!userBirthdayId)
+      throw new Error(
+        `Failed to claim, userBirthdayId and promoCodeId undefined`,
+      );
+
+    await prisma.$transaction(async (tx) => {
+      const treat = await tx.userBirthdayTreat.findUnique({
+        where: { user_birthday_id: userBirthdayId },
+        select: { promo_code_id: true }, // sesuaikan nama field relasinya
+      });
+
+      if (!treat) throw new Error("Birthday treat tidak ditemukan");
+
+      await tx.userBirthdayTreat.delete({
+        where: { user_birthday_id: userBirthdayId },
+      });
+
+      const promocode = await tx.promoCode.update({
+        where: { promo_code_id: treat.promo_code_id },
+        data: { is_claimed: false },
+      });
+    });
+
+    throw `Anda sudah pernah melakukan klaim. Jika belum pernah silahkan hubungi admin`;
   }
 }
 
@@ -586,7 +605,20 @@ async function getBirthdayPromoInformation(promo_code_id) {
 
   if (!promoCode) throw new Error("Promo doesn't exist.");
 
-  return promoCode;
+  const products = await prisma.products.findMany({
+    where: {
+      product_id: { in: promoCode.promo.product_ids },
+    },
+  });
+
+  const productsImageUrl = products.flatMap((v) => v.image_url);
+
+  const combinedPromo = {
+    ...promoCode,
+    imageUrl: productsImageUrl,
+  };
+
+  return combinedPromo;
 }
 
 module.exports = {
