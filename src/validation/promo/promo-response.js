@@ -32,6 +32,7 @@ const remoteDate = z.string().transform((value, ctx) => {
 
 const objectArray = z.array(z.object({}).passthrough()).nullable().transform((value) => value ?? []);
 const promoRuleResponseSchema = z.object({
+  total_min: numericString,
   id: remoteId,
   order_types: objectArray,
   maximum_qty_applied_to_products: objectArray,

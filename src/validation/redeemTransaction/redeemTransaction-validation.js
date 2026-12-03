@@ -30,7 +30,10 @@ const listRedeemedVoucherQuerySchema = listMyRedeemedVoucherQuerySchema.extend({
   promo_id: z.string().uuid("promo_id must be a valid UUID").optional(),
 });
 
+const claimGeneralPromoSchema = z.object({ promo_id: z.string().uuid() }).strict();
+
 module.exports = {
+  claimGeneralPromoSchema,
   redeemedVoucherSchema,
   redeemLoyaltyVoucherSchema,
   redeemTransactionParamsSchema,

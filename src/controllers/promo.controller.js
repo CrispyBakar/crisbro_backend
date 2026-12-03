@@ -191,7 +191,44 @@ async function activatePromoController(req, res) {
   }
 }
 
+// Dedicated admin endpoints pin the type; callers may omit promo_type.
+async function createGeneralPromoController(req, res) {
+  if (req.body?.promo_type !== undefined && req.body.promo_type !== "general_promo") {
+    return badRequest({ res, code: 422, error: "promo_type harus general_promo" });
+  }
+  try {
+    const data = await createPromoService({ ...req.body, promo_type: "general_promo" });
+    return successRequest({ res, code: 201, message: "General promo created successfully", data });
+  } catch (error) {
+    return respondPromoError(res, error);
+  }
+}
+
+async function updateGeneralPromoController(req, res) {
+  if (req.body?.promo_type !== undefined && req.body.promo_type !== "general_promo") {
+    return badRequest({ res, code: 422, error: "promo_type harus general_promo" });
+  }
+  try {
+    const data = await updatePromoService(req.params.promo_id, req.body, "general_promo");
+    return successRequest({ res, message: "General promo updated successfully", data });
+  } catch (error) {
+    return respondPromoError(res, error);
+  }
+}
+
+async function listGeneralPromoController(req, res) {
+  try {
+    const data = await listPromoService({ ...req.query, promo_type: "general_promo" });
+    return successRequest({ res, message: "General promos retrieved successfully", data });
+  } catch (error) {
+    return respondPromoError(res, error);
+  }
+}
+
 module.exports = {
+  createGeneralPromoController,
+  updateGeneralPromoController,
+  listGeneralPromoController,
   createPromoController,
   listPromoController,
   showPromoController,

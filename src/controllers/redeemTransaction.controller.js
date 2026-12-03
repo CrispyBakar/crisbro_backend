@@ -1,4 +1,6 @@
 const {
+  claimGeneralPromo,
+  listAvailableGeneralPromos,
   redeemLoyaltyVoucher,
   listMyRedeemedVouchers,
   getMyRedeemedVoucher,
@@ -7,6 +9,7 @@ const {
   RedeemError,
 } = require("../services/redeemTransaction.service");
 const {
+  claimGeneralPromoSchema,
   redeemLoyaltyVoucherSchema,
   redeemTransactionParamsSchema,
   listMyRedeemedVoucherQuerySchema,
@@ -158,7 +161,31 @@ async function getRedeemedVoucherController(req, res) {
   }
 }
 
+async function claimGeneralPromoController(req, res) {
+  const validation = claimGeneralPromoSchema.safeParse(req.body ?? {});
+  if (!validation.success) return validationError(res, validation.error);
+  try {
+    const data = await claimGeneralPromo(req.user?.user_id, validation.data.promo_id);
+    return successRequest({ res, code: 201, message: "General promo claimed successfully", data });
+  } catch (error) {
+    return respondRedeemError(res, error, "Claim general promo failed");
+  }
+}
+
+async function listAvailableGeneralPromosController(req, res) {
+  const validation = listMyRedeemedVoucherQuerySchema.safeParse(req.query);
+  if (!validation.success) return validationError(res, validation.error);
+  try {
+    const data = await listAvailableGeneralPromos(req.user?.user_id, validation.data);
+    return successRequest({ res, message: "General promos retrieved successfully", data });
+  } catch (error) {
+    return respondRedeemError(res, error, "List general promos failed");
+  }
+}
+
 module.exports = {
+  claimGeneralPromoController,
+  listAvailableGeneralPromosController,
   redeemLoyaltyVoucherController,
   listMyRedeemedVouchersController,
   getMyRedeemedVoucherController,

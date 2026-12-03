@@ -1328,6 +1328,120 @@ paths:
         "500":
           $ref: "#/components/responses/ServerError"
 
+  /api/promos/general:
+    get:
+      tags:
+        - Promos
+      summary: Daftar general promo (admin/marketing)
+      security: &ref_0
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PageQuery'
+      responses:
+        '200':
+          description: Daftar general promo dengan pagination
+    post:
+      tags:
+        - Promos
+      summary: Create general promo tanpa pilihan produk (admin/marketing)
+      security: *ref_0
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GeneralPromoCreateRequest'
+      responses:
+        '201':
+          description: Promo dibuat dan disinkronkan
+        '422':
+          description: Konfigurasi tidak valid
+  /api/promos/general/{promo_id}:
+    patch:
+      tags:
+        - Promos
+      summary: Update konfigurasi general promo termasuk batas dan biaya klaim
+      security: *ref_0
+      parameters:
+        - name: promo_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromoUpdateRequest'
+      responses:
+        '200':
+          description: Promo diperbarui
+        '404':
+          description: General promo tidak ditemukan
+        '422':
+          description: Konfigurasi tidak valid
+  /api/redeem-transactions/general-promos:
+    get:
+      tags:
+        - Redeem Transactions
+      summary: General promo aktif dengan kuota customer; tidak menampilkan kode voucher
+      security: *ref_0
+      parameters:
+        - $ref: '#/components/parameters/PageQuery'
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
+        - in: query
+          name: sort_order
+          schema:
+            type: string
+            enum:
+              - asc
+              - desc
+            default: desc
+      responses:
+        '200':
+          description: Daftar promo dengan claimed_count, remaining_claims, points_required, can_claim
+        '403':
+          description: Khusus customer
+  /api/redeem-transactions/general:
+    post:
+      tags:
+        - Redeem Transactions
+      summary: Klaim general promo (customer dengan nomor terverifikasi)
+      security: *ref_0
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - promo_id
+              properties:
+                promo_id:
+                  type: string
+                  format: uuid
+      responses:
+        '201':
+          description: Voucher diklaim dengan redeemed_type=general dan snapshot points_spent
+        '404':
+          description: Promo/customer tidak ditemukan
+        '409':
+          description: Batas klaim tercapai atau stok kode habis
+        '410':
+          description: Promo tidak aktif atau kedaluwarsa
+        '422':
+          description: Poin tidak cukup atau konfigurasi belum lengkap
+
   /api/promos:
     get:
       tags: [Promos]
@@ -4469,6 +4583,19 @@ components:
     Promo:
       type: object
       properties:
+        user_max_claim:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+          description: Batas total klaim per customer per promo; wajib pada create general promo, hanya disimpan lokal.
+        is_free_claim:
+          type: boolean
+          description: Default true pada create general promo; hanya disimpan lokal.
+        claim_point_cost:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: Biaya poin dinamis; harus positif jika is_free_claim=false, hanya disimpan lokal.
         promo_id:
           type: string
           format: uuid
@@ -4514,7 +4641,7 @@ components:
           description: Syarat dan ketentuan; hanya disimpan di database lokal
         promo_type:
           type: string
-          enum: [general_promo, loyalty_promo]
+          enum: [general_promo, loyalty_promo, birthday_promo]
           description: Hanya disimpan di database lokal
         created_at:
           type: string
@@ -4657,6 +4784,119 @@ components:
           type: boolean
           description: Sudah diklaim customer lewat redeem loyalty. Hanya ada di database lokal, tidak ikut sync Runchise.
 
+    GeneralPromoCreateRequest:
+      type: object
+      required:
+        - channel
+        - name
+        - goal
+        - start_date
+        - owner_location_id
+        - promo_rule_attributes
+        - promo_reward_attributes
+        - user_max_claim
+        - end_date
+        - promo_schedules
+      properties:
+        user_max_claim:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+          description: >-
+            Batas total klaim per customer per promo; wajib pada create general promo, hanya disimpan
+            lokal.
+        is_free_claim:
+          type: boolean
+          description: Default true pada create general promo; hanya disimpan lokal.
+        claim_point_cost:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: Biaya poin dinamis; harus positif jika is_free_claim=false, hanya disimpan lokal.
+        channel:
+          type: string
+        name:
+          type: string
+          minLength: 1
+        goal:
+          type: string
+          enum:
+            - increase_average_sale
+            - increase_number_sale
+        customer_allowed_dine_in:
+          type: boolean
+          default: false
+        customer_allowed_online_ordering:
+          type: boolean
+          default: false
+        applicable_for_loyalty:
+          type: boolean
+          default: false
+        start_date:
+          type: string
+          description: Format DD/MM/YYYY
+          example: 01/09/2026
+        end_date:
+          type: string
+          nullable: true
+          description: Format DD/MM/YYYY
+        subdize_promo_subject_mdr:
+          type: boolean
+          default: false
+        is_select_all_location:
+          type: boolean
+          default: true
+        location_type:
+          type: string
+          default: outlet
+        location_ids:
+          type: array
+          items:
+            type: number
+          default: []
+        exclude_location_ids:
+          type: array
+          items:
+            type: number
+          default: []
+        is_select_all_location_group:
+          type: boolean
+          default: false
+        location_group_ids:
+          type: array
+          items:
+            type: number
+          default: []
+        exclude_location_group_ids:
+          type: array
+          items:
+            type: number
+          default: []
+        owner_location_id:
+          type: number
+          description: ID lokasi Runchise
+        promo_type:
+          type: string
+          enum:
+            - general_promo
+          default: general_promo
+        terms_conditions:
+          type: string
+          default: ''
+          description: Hanya disimpan di database lokal; tidak dikirim ke Runchise
+        promo_schedules:
+          type: array
+          items:
+            type: object
+          nullable: true
+        promo_rule_attributes:
+          $ref: '#/components/schemas/PromoRuleAttributes'
+        promo_reward_attributes:
+          $ref: '#/components/schemas/PromoRewardAttributes'
+      description: >-
+        Diskon percentage tanpa pilihan produk/kategori; is_free_claim default true. Jika false,
+        claim_point_cost harus positif.
+
     PromoCreateRequest:
       type: object
       required:
@@ -4671,6 +4911,19 @@ components:
           promo_reward_attributes,
         ]
       properties:
+        user_max_claim:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+          description: Batas total klaim per customer per promo; wajib pada create general promo, hanya disimpan lokal.
+        is_free_claim:
+          type: boolean
+          description: Default true pada create general promo; hanya disimpan lokal.
+        claim_point_cost:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: Biaya poin dinamis; harus positif jika is_free_claim=false, hanya disimpan lokal.
         channel:
           type: string
         name:
@@ -4733,7 +4986,7 @@ components:
           description: ID lokasi Runchise
         promo_type:
           type: string
-          enum: [general_promo, loyalty_promo]
+          enum: [general_promo, loyalty_promo, birthday_promo]
           description: Hanya disimpan di database lokal; tidak dikirim ke Runchise
         terms_conditions:
           type: string
@@ -4753,6 +5006,19 @@ components:
       type: object
       description: Minimal satu field; hanya field yang dikirim divalidasi.
       properties:
+        user_max_claim:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+          description: Batas total klaim per customer per promo; wajib pada create general promo, hanya disimpan lokal.
+        is_free_claim:
+          type: boolean
+          description: Default true pada create general promo; hanya disimpan lokal.
+        claim_point_cost:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: Biaya poin dinamis; harus positif jika is_free_claim=false, hanya disimpan lokal.
         channel:
           type: string
         name:
@@ -4777,7 +5043,7 @@ components:
           type: number
         promo_type:
           type: string
-          enum: [general_promo, loyalty_promo]
+          enum: [general_promo, loyalty_promo, birthday_promo]
           description: Hanya disimpan di database lokal; tidak dikirim ke Runchise
         terms_conditions:
           type: string
@@ -4822,7 +5088,7 @@ components:
           nullable: true
         total_min:
           nullable: true
-          description: Angka atau string numerik
+          description: Minimum belanja opsional (angka atau string numerik). General promo menerima nilai >= 0; null atau 0 berarti tanpa minimum. PATCH tanpa field ini mempertahankan nilai sebelumnya. Berlaku saat penggunaan voucher, bukan klaim.
         maximum_redemption:
           nullable: true
         maximum_redemption_user:

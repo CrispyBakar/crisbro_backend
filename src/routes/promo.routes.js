@@ -2,6 +2,9 @@ const express = require("express");
 const router = express.Router();
 const { auth, requireRole } = require("../middleware/authMiddleware");
 const {
+  createGeneralPromoController,
+  updateGeneralPromoController,
+  listGeneralPromoController,
   createPromoController,
   listPromoController,
   showPromoController,
@@ -11,6 +14,10 @@ const {
   syncPromoController,
   generatePromoCodeController,
 } = require("../controllers/promo.controller");
+
+router.get("/general", auth, requireRole("admin", "marketing"), listGeneralPromoController);
+router.post("/general", auth, requireRole("admin", "marketing"), createGeneralPromoController);
+router.patch("/general/:promo_id", auth, requireRole("admin", "marketing"), updateGeneralPromoController);
 
 router.get("/", auth, requireRole("admin", "marketing"), listPromoController);
 router.get(

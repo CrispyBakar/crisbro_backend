@@ -44,12 +44,21 @@ relations. Consumers must now read `item.promo`, `item.promo_rule`, and
 
 ## Local-only fields
 
-`promo_type` (`general_promo` or `loyalty_promo`, required on create) and
+`promo_type` (`general_promo`, `loyalty_promo`, or `birthday_promo`, required on create) and
 `terms_conditions` (string, defaults to `""`) are stored only in the local database.
 They are removed from the payload before it is sent to Runchise. An update that
 contains only these fields does not call Runchise. Sync and status changes keep the
 stored values; a promo first saved through `POST /promos/sync/:runchise_id` gets the
 database defaults (`loyalty_promo`, `""`) until it is updated.
+
+For `birthday_promo`, create and update enable
+`promo_reward_attributes.get_product_allow_multiple` when the supplied
+`get_product_ids` / `reward_products` contain more than one distinct reward
+product, even if the client sends `false`. All supplied reward IDs, quantities,
+and `reward_product_condition` are preserved. Updates use the supplied
+`promo_type`, falling back to the stored type when omitted. Partial updates
+without reward products do not inject reward settings. `loyalty_promo` remains
+limited to one product.
 
 ## Recovery and consistency
 
@@ -94,8 +103,9 @@ Explicit null product arrays become empty arrays; omitted required arrays are re
 
 ## Local verification
 
-Run `node --test tests/promo.test.cjs`. Tests mock external APIs and Prisma, including
-transaction rollback behavior; they do not perform integration testing or migrations.
+Run `npm test -- --runTestsByPath tests/promo-products.test.js` for product payload
+regressions. These tests mock Runchise and Prisma; they verify outgoing service
+payloads, not live Runchise persistence.
 
 ## Generate codes separately
 
@@ -123,3 +133,129 @@ remote automatic-generation settings, are forwarded unchanged.
 If generation succeeds but synchronization fails, recover through
 `POST /promos/sync/:runchise_id`; do not repeat generation, which would create another
 batch. An upstream timeout also has an uncertain result and must not be retried blindly.
+
+## General promo configuration and customer claims
+
+Admin/marketing endpoints:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/promos/general` | List only general promos, with the same pagination as `/promos` |
+| POST | `/promos/general` | Create a general promo; `promo_type` may be omitted |
+| PATCH | `/promos/general/:promo_id` | Update an existing general promo only |
+
+The existing `/promos` create/update endpoints also support the same configuration
+when the effective type is `general_promo`. `GET /promos` now supports a
+`promo_type` query filter. Detail, activation, deactivation, sync, and code generation
+continue to use the existing `/promos/:promo_id` endpoints.
+
+General promos use `discount_percentage` with `discount_is_percentage: true` and
+`discount_amount` greater than 0 and at most 100. Product/category selection arrays
+must be empty or omitted. Converting another promo type to general clears its
+previous product restrictions and local loyalty-product links.
+
+Optional minimum purchase uses `promo_rule_attributes.total_min`, forwarded to
+Runchise and stored in `PromoRule.total_min`. Accepts a nonnegative number or
+numeric string. Omit on create for no minimum; omit on PATCH to preserve the
+existing setting. Send `null` or `0` to remove the minimum. This is a condition
+for using the voucher at checkout, not for claiming it. Admin responses and
+customer promo listings expose `promo_rule.total_min` (numeric string or null);
+voucher history/detail exposes `promo.promo_rule.total_min`.
+
+Example PATCH to set a minimum purchase of 50000:
+
+```json
+{ "promo_rule_attributes": { "total_min": 50000 } }
+```
+
+Deployment also requires migration `20261202090000_promo_rule_total_min` and
+Prisma client generation. Sync existing promos to retrieve their remote minimum.
+
+Three local-only configuration fields are available:
+
+- `user_max_claim`: positive JSON integer, required on create or conversion to
+  general. Total successful claims per customer for this promo, across all codes;
+  not a daily limit. Used/expired vouchers still count. Lowering the limit below
+  previous claim counts blocks further claims without revoking existing vouchers.
+- `is_free_claim`: boolean, defaults to `true` for a new general promo. Explicit
+  `false` enables point-based claiming.
+- `claim_point_cost`: nonnegative JSON integer, database default `0`. Must be
+  positive when `is_free_claim=false`. When free, the charged amount is always 0;
+  a configured price may be retained for a later switch to paid claims.
+
+Example create (replace `owner_location_id` with a synced Runchise location ID):
+
+```http
+POST /api/promos/general
+Content-Type: application/json
+
+{
+  "name": "Diskon umum 20%",
+  "channel": "pos",
+  "goal": "increase_average_sale",
+  "start_date": "02/12/2026",
+  "end_date": null,
+  "owner_location_id": 1,
+  "promo_schedules": null,
+  "user_max_claim": 2,
+  "is_free_claim": true,
+  "promo_rule_attributes": {
+    "use_promotion_code": true,
+    "promotion_code_usage_type": "single",
+    "promotion_code_source": "random",
+    "promotion_code_number_of_generated_code": 100,
+    "promotion_code_maximum_usage": 1
+  },
+  "promo_reward_attributes": {
+    "template": "discount_percentage",
+    "discount_is_percentage": true,
+    "discount_amount": 20
+  }
+}
+```
+
+Change the configuration at any time:
+
+```http
+PATCH /api/promos/general/:promo_id
+Content-Type: application/json
+
+{ "user_max_claim": 3, "is_free_claim": false, "claim_point_cost": 50 }
+```
+
+Omitted fields are preserved on PATCH and sync. Configuration fields are never
+forwarded to Runchise. Historical `points_spent` does not change when the price is
+edited. Promo codes must be enabled and available for customer claims.
+
+Customer endpoints (login with customer role):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/redeem-transactions/general-promos` | Active general promos with `claimed_count`, `remaining_claims`, `points_required`, and `can_claim` |
+| POST | `/redeem-transactions/general` | Claim with body `{ "promo_id": "local-promo-uuid" }`; verified phone required |
+| GET | `/redeem-transactions/me` | Claim history, including general vouchers |
+| GET | `/redeem-transactions/me/:redeem_transaction_id` | Owned voucher detail |
+
+The listing accepts `page`, `limit`, and `sort_order`. It never exposes unclaimed
+voucher codes. `can_claim` reflects quota, stock, and price configuration; actual
+claim also checks the customer's Runchise linkage, verified phone, and point balance.
+
+A claim records `redeemed_type: "general"` on `RedeemTransaction`, links the
+customer to a code belonging to the promo, and snapshots the charge in
+`points_spent`. The response includes the voucher code, `promo_id`,
+`user_max_claim`, `claimed_count`, `remaining_claims`, and `remaining_points`.
+Client-supplied customer IDs, limits, and costs are rejected by the claim endpoint.
+
+The server locks the customer/promo pair inside the database transaction before
+counting claims, and locks promo configuration against concurrent admin changes.
+Reaching the limit returns 409. Code assignment uses a conditional update to avoid
+issuing the same code twice. Paid claims reuse the loyalty point-deduction and
+compensation flow; confirmed failures release the code, refund local points and
+remove the transaction, restoring quota. Ambiguous remote deductions keep the
+transaction for reconciliation. Free claims do not call the point-adjustment API.
+
+Deployment requires the pending `20261202063535_add_promo_column_user_max_claim`
+and new `20261202080000_general_promo_claim` migrations, then Prisma client
+generation. The new migration adds the configurable point cost and the `general`
+redeem enum value. Existing general promos must have their claim limit and free/paid
+configuration set before customer claiming is enabled.

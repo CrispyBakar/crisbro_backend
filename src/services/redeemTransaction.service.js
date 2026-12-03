@@ -376,6 +376,123 @@ async function redeemLoyaltyVoucher(user_id, loyalty_product_id) {
   }
 }
 
+// Serialize claims for the same customer and promo before counting their history.
+// A transaction-scoped lock is released on commit/rollback, including API failures.
+async function claimGeneralPromo(user_id, promo_id) {
+  if (!user_id) throw new RedeemError(401, "UNAUTHENTICATED", "Unauthorized");
+  const { customer, promo_code_id, result } = await prisma.$transaction(async (tx) => {
+    const customer = await tx.customer.findFirst({ where: { user_id } });
+    if (!customer) throw new RedeemError(404, "CUSTOMER_NOT_FOUND", "Customer tidak ditemukan");
+    if (!customer.runchise_id) throw new RedeemError(422, "CUSTOMER_NOT_SYNCED", "Customer belum terhubung ke Runchise");
+
+    const lockKey = `general-claim:${customer.customer_id}:${promo_id}`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text`;
+    // Keep admin edits to status, price, and limit from racing this claim.
+    await tx.$queryRaw`SELECT promo_id FROM "Promo" WHERE promo_id = ${promo_id} FOR SHARE`;
+    const promo = await tx.promo.findUnique({ where: { promo_id }, include: { promoRule: true } });
+    if (!promo || promo.promo_type !== "general_promo") throw new RedeemError(404, "PROMO_NOT_FOUND", "General promo tidak ditemukan");
+    const now = new Date();
+    if (promo.status !== "active") throw new RedeemError(410, "PROMO_INACTIVE", "Promo tidak aktif");
+    if (promo.start_date && now < promo.start_date) throw new RedeemError(400, "PROMO_NOT_STARTED", "Promo belum dimulai");
+    if (promo.end_date && now > promo.end_date) throw new RedeemError(410, "PROMO_EXPIRED", "Promo sudah berakhir");
+    if (!promo.promoRule?.use_promotion_code) throw new RedeemError(409, "PROMO_CODES_DISABLED", "Promo belum mengaktifkan kode voucher");
+    if (!Number.isInteger(promo.user_max_claim) || promo.user_max_claim <= 0 || typeof promo.is_free_claim !== "boolean") {
+      throw new RedeemError(422, "INVALID_CLAIM_CONFIGURATION", "Konfigurasi batas dan biaya klaim belum lengkap");
+    }
+    const points = promo.is_free_claim ? 0 : promo.claim_point_cost;
+    if (!Number.isInteger(points) || points < 0 || (!promo.is_free_claim && points === 0)) {
+      throw new RedeemError(422, "INVALID_CLAIM_CONFIGURATION", "Biaya poin klaim belum dikonfigurasi");
+    }
+    // Count all claims of this promo, even if the code was used or deactivated.
+    const claimedCount = await tx.redeemTransaction.count({
+      where: { customer_id: customer.customer_id, promoCode: { promo_id } },
+    });
+    if (claimedCount >= promo.user_max_claim) throw new RedeemError(409, "CLAIM_LIMIT_REACHED", "Batas klaim promo untuk customer sudah tercapai");
+    const candidates = await tx.promoCode.findMany({
+      where: { promo_id, ...CLAIMABLE_PROMO_CODE },
+      select: { promo_code_id: true, code: true },
+      orderBy: { promo_code_id: "asc" },
+    });
+    let voucher;
+    for (const candidate of candidates) {
+      const claimed = await tx.promoCode.updateMany({
+        where: { promo_code_id: candidate.promo_code_id, ...CLAIMABLE_PROMO_CODE },
+        data: { is_claimed: true },
+      });
+      if (claimed.count === 1) { voucher = candidate; break; }
+    }
+    if (!voucher) throw new RedeemError(409, "VOUCHER_UNAVAILABLE", "Kode voucher sudah tidak tersedia");
+    const redeem = await tx.redeemTransaction.create({
+      data: { customer_id: customer.customer_id, promo_code_id: voucher.promo_code_id, points_spent: points, redeemed_type: "general" },
+      select: { redeem_transaction_id: true, redeemed_at: true },
+    });
+    let remainingPoints = customer.available_point;
+    if (points > 0) {
+      const deducted = await tx.customer.updateMany({
+        where: { customer_id: customer.customer_id, available_point: { gte: points } },
+        data: { total_point: { decrement: points }, available_point: { decrement: points } },
+      });
+      if (deducted.count !== 1) throw new RedeemError(422, "INSUFFICIENT_POINTS", "Poin tidak cukup untuk klaim voucher ini");
+      const updated = await tx.customer.findUnique({ where: { customer_id: customer.customer_id }, select: { available_point: true } });
+      remainingPoints = updated.available_point;
+    }
+    return {
+      customer, promo_code_id: voucher.promo_code_id,
+      result: { ...redeem, promo_id, promo_code: voucher.code, redeemed_type: "general", points_spent: points,
+        remaining_points: remainingPoints, user_max_claim: promo.user_max_claim,
+        claimed_count: claimedCount + 1, remaining_claims: promo.user_max_claim - claimedCount - 1 },
+    };
+  }, { isolationLevel: "ReadCommitted", maxWait: 5000, timeout: 10000 });
+
+  if (result.points_spent > 0) {
+    try {
+      await deductRunchisePoint({ runchise_customer_id: customer.runchise_id, points: result.points_spent,
+        promo_code: result.promo_code, redeem_transaction_id: result.redeem_transaction_id });
+    } catch (error) {
+      if (error.code === DEDUCTION_UNKNOWN) {
+        console.error(`[general:unconfirmed] Redeem ${result.redeem_transaction_id} perlu diperiksa`, error);
+        return result;
+      }
+      await cancelRedeem({ redeem_transaction_id: result.redeem_transaction_id, promo_code_id,
+        customer_id: customer.customer_id, points: result.points_spent });
+      throw error;
+    }
+  }
+  return result;
+}
+
+async function listAvailableGeneralPromos(user_id, { page, limit, sort_order }) {
+  if (!user_id) throw new RedeemError(401, "UNAUTHENTICATED", "Unauthorized");
+  const customer = await prisma.customer.findFirst({ where: { user_id }, select: { customer_id: true } });
+  if (!customer) throw new RedeemError(404, "CUSTOMER_NOT_FOUND", "Customer tidak ditemukan");
+  const now = new Date();
+  const where = { promo_type: "general_promo", status: "active", user_max_claim: { gt: 0 },
+    is_free_claim: { not: null }, promoRule: { use_promotion_code: true },
+    AND: [ { OR: [{ start_date: null }, { start_date: { lte: now } }] },
+      { OR: [{ end_date: null }, { end_date: { gte: now } }] } ],
+  };
+  const [rows, total] = await prisma.$transaction([
+    prisma.promo.findMany({ where, skip: (page - 1) * limit, take: limit,
+      orderBy: [{ created_at: sort_order }, { promo_id: "asc" }],
+      select: { promo_id: true, name: true, promo_type: true, start_date: true, end_date: true,
+        terms_conditions: true, location_ids: true, user_max_claim: true, is_free_claim: true, claim_point_cost: true,
+        promoRule: { select: { total_min: true } },
+        promoReward: { select: { template: true, discount_amount: true, discount_is_percentage: true, discount_maximum: true } },
+        _count: { select: { PromoCode: { where: CLAIMABLE_PROMO_CODE } } },
+      } }),
+    prisma.promo.count({ where }),
+  ]);
+  const data = await Promise.all(rows.map(async ({ _count, promoReward, promoRule, ...promo }) => {
+    const claimed_count = await prisma.redeemTransaction.count({ where: { customer_id: customer.customer_id, promoCode: { promo_id: promo.promo_id } } });
+    const remaining_claims = Math.max(0, promo.user_max_claim - claimed_count);
+    return { ...promo, promo_reward: promoReward, promo_rule: promoRule, claimed_count, remaining_claims,
+      points_required: promo.is_free_claim ? 0 : promo.claim_point_cost,
+      can_claim: remaining_claims > 0 && _count.PromoCode > 0 && (promo.is_free_claim || promo.claim_point_cost > 0),
+    };
+  }));
+  return { data, meta: { page, limit, total, total_pages: Math.ceil(total / limit) } };
+}
+
 const REDEEMED_PRODUCT_SELECT = {
   product_id: true,
   name: true,
@@ -399,6 +516,7 @@ function redeemedVoucherSelect({ detail = false, withCustomer = false } = {}) {
   return {
     redeem_transaction_id: true,
     points_spent: true,
+    redeemed_type: true,
     redeemed_at: true,
     promoCode: {
       select: {
@@ -416,6 +534,11 @@ function redeemedVoucherSelect({ detail = false, withCustomer = false } = {}) {
             start_date: true,
             end_date: true,
             product_ids: true,
+            promo_type: true,
+            user_max_claim: true,
+            is_free_claim: true,
+            claim_point_cost: true,
+            promoRule: { select: { total_min: true } },
             ...(detail ? { terms_conditions: true, location_ids: true } : {}),
           },
         },
@@ -443,13 +566,13 @@ async function withRedeemedProducts(rows) {
 
   return rows.map(({ promoCode, customer, ...redeem }) => {
     const { promo, ...promo_code } = promoCode;
-    const { product_ids, ...promoInfo } = promo;
+    const { product_ids, promoRule, ...promoInfo } = promo;
     const { user, ...redeemer } = customer ?? {};
 
     return {
       ...redeem,
       promo_code,
-      promo: promoInfo,
+      promo: { ...promoInfo, promo_rule: promoRule ?? null },
       products: product_ids.map((id) => byId.get(id)).filter(Boolean),
       ...(customer
         ? { customer: { ...redeemer, email: user?.email ?? null } }
@@ -558,6 +681,8 @@ async function getRedeemedVoucher(redeem_transaction_id) {
 }
 
 module.exports = {
+  claimGeneralPromo,
+  listAvailableGeneralPromos,
   redeemLoyaltyVoucher,
   listMyRedeemedVouchers,
   getMyRedeemedVoucher,

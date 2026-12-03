@@ -504,7 +504,7 @@ async function createPromo(payload) {
     }
 
     // promo_type dan terms_conditions hanya disimpan di database lokal.
-    const { promo_type, terms_conditions, ...data } = validate.data;
+    const { promo_type, terms_conditions, user_max_claim, is_free_claim, claim_point_cost, ...data } = validate.data;
     const result = await runchiseClient.post(`/promos`, data);
 
     return result.data?.promo ?? null;
@@ -530,9 +530,10 @@ async function updatePromo(runchise_promo_id, payload) {
       throw validate.error;
     }
 
+    const { promo_type, terms_conditions, user_max_claim, is_free_claim, claim_point_cost, ...data } = validate.data;
     const result = await runchiseClient.patch(
       `/promos/${runchise_promo_id}`,
-      validate.data,
+      data,
     );
 
     return result.data?.promo ?? null;

@@ -6,12 +6,17 @@ const {
   requireRole,
 } = require("../middleware/authMiddleware");
 const {
+  claimGeneralPromoController,
+  listAvailableGeneralPromosController,
   redeemLoyaltyVoucherController,
   listMyRedeemedVouchersController,
   getMyRedeemedVoucherController,
   listRedeemedVouchersController,
   getRedeemedVoucherController,
 } = require("../controllers/redeemTransaction.controller");
+
+router.get("/general-promos", auth, requireRole("customer"), listAvailableGeneralPromosController);
+router.post("/general", auth, requireRole("customer"), requireValidPhone, claimGeneralPromoController);
 
 // Tukar poin dengan voucher loyalty product. Khusus customer: admin/marketing
 // tidak punya saldo poin untuk ditukar. Nomor telepon wajib terverifikasi.

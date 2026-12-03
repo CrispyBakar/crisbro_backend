@@ -1,3 +1,4 @@
+const { configureGeneralPromo } = require("../validation/promo/general-promo");
 const {
   createPromo,
   updatePromo,
@@ -49,11 +50,22 @@ function requestProductIds(data) {
   return sources.length ? [...new Set(sources.flat())] : null;
 }
 
+function normalizeBirthdayRewards(data, promoType) {
+  const reward = data.promo_reward_attributes;
+  if (promoType !== "birthday_promo" || !reward) return;
+  // Count reward products only: qualifying purchase products are not gifts.
+  const ids = new Set([
+    ...(reward.get_product_ids ?? []),
+    ...(reward.reward_products ?? []).map((product) => product.product_id),
+  ]);
+  if (ids.size > 1) reward.get_product_allow_multiple = true;
+}
+
 // Resolved before the remote write so an unsynced product cannot leave a remote-only promo.
-async function resolveProductIds(data) {
+async function resolveProductIds(data, promoType) {
   const runchiseIds = requestProductIds(data);
   if (!runchiseIds) return undefined;
-  if (runchiseIds.length > 1) {
+  if (promoType === "loyalty_promo" && runchiseIds.length > 1) {
     throw promoError(
       "TOO_MANY_PRODUCTS",
       "Promo hanya boleh memiliki satu produk",
@@ -109,6 +121,7 @@ async function findPromo(promo_id, include) {
       "Promo tidak ditemukan di database",
       404,
     );
+
   return promo;
 }
 
@@ -176,6 +189,9 @@ const listPromoQuerySchema = z.object({
   search: z.string().trim().default(""),
   status: z.string().trim().optional(),
   channel: z.string().trim().optional(),
+  promo_type: z
+    .enum(["general_promo", "loyalty_promo", "birthday_promo"])
+    .optional(),
   location_id: z.string().uuid().optional(),
   sort_by: z
     .enum([
@@ -192,8 +208,16 @@ const listPromoQuerySchema = z.object({
 
 async function createPromoService(payload) {
   const data = createPromoSchema.parse(payload);
-  const { promo_type, terms_conditions } = data;
-  const product_ids = await resolveProductIds(data);
+  configureGeneralPromo(data);
+  const {
+    promo_type,
+    terms_conditions,
+    user_max_claim,
+    is_free_claim,
+    claim_point_cost,
+  } = data;
+  const product_ids = await resolveProductIds(data, promo_type);
+  normalizeBirthdayRewards(data, promo_type);
   const response = await createPromo(data);
   if (!response)
     throw promoError(
@@ -213,6 +237,9 @@ async function createPromoService(payload) {
   return synchronizePromo(id.data, undefined, response, product_ids ?? [], {
     promo_type,
     terms_conditions,
+    user_max_claim,
+    is_free_claim,
+    claim_point_cost,
   });
 }
 
@@ -223,6 +250,7 @@ async function listPromoService(query = {}) {
     search,
     status,
     channel,
+    promo_type,
     location_id,
     sort_by,
     sort_order,
@@ -240,6 +268,7 @@ async function listPromoService(query = {}) {
   if (search) where.name = { contains: search, mode: "insensitive" };
   if (status) where.status = status;
   if (channel) where.channel = channel;
+  if (promo_type) where.promo_type = promo_type;
   if (location_id) where.location_ids = { has: location_id };
 
   const [promos, total] = await prisma.$transaction([
@@ -271,7 +300,7 @@ async function showPromoService(promo_id) {
   );
 }
 
-async function updatePromoService(promo_id, payload) {
+async function updatePromoService(promo_id, payload, expectedType) {
   const data = updatePromoSchema.parse(payload);
   if (Object.keys(data).length === 0)
     throw promoError(
@@ -279,10 +308,27 @@ async function updatePromoService(promo_id, payload) {
       "Minimal satu field harus dikirim untuk update promo",
       422,
     );
-  const existing = await findPromo(promo_id);
-  const product_ids = await resolveProductIds(data);
+  const existing = await findPromo(promo_id, { promoReward: true });
+  if (expectedType && existing.promo_type !== expectedType) {
+    throw promoError("PROMO_NOT_FOUND", "General promo tidak ditemukan", 404);
+  }
+  configureGeneralPromo(data, existing);
+
+  const promoType = data.promo_type ?? existing.promo_type ?? null;
+  const product_ids =
+    promoType === "general_promo"
+      ? []
+      : await resolveProductIds(data, promoType);
+  normalizeBirthdayRewards(data, promoType);
   // promo_type and terms_conditions are local-only; skip the remote write when nothing else changed.
-  const { promo_type, terms_conditions, ...remote } = data;
+  const {
+    promo_type,
+    terms_conditions,
+    user_max_claim,
+    is_free_claim,
+    claim_point_cost,
+    ...remote
+  } = data;
   const response = Object.keys(remote).length
     ? await updatePromo(existing.runchise_id, remote)
     : undefined;
@@ -302,7 +348,13 @@ async function updatePromoService(promo_id, payload) {
     promo_id,
     undefined,
     product_ids,
-    { promo_type, terms_conditions },
+    {
+      promo_type,
+      terms_conditions,
+      user_max_claim,
+      is_free_claim,
+      claim_point_cost,
+    },
   );
 }
 
@@ -366,6 +418,7 @@ async function savePromo(
     const runchise_products = runchisePromo.promo_reward.get_products.map(
       (product) => product.name,
     );
+
     const { start_date, end_date } = runchisePromo;
 
     const finalPromo = await prisma.$transaction(
@@ -404,6 +457,7 @@ async function savePromo(
         const ruleData = {
           promo_id: promo.promo_id,
           runchise_promo_rule_id: runchisePromo.promo_rule.id,
+          total_min: runchisePromo.promo_rule.total_min,
           order_types: JSON.stringify(runchisePromo.promo_rule.order_types),
           maximum_qty_applied_to_products: JSON.stringify(
             runchisePromo.promo_rule.maximum_qty_applied_to_products,

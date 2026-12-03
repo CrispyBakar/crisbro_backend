@@ -321,6 +321,9 @@ model Promo {
   end_date          DateTime?
   product_ids       String[]
   promo_type        PromoType    @default(loyalty_promo)
+  user_max_claim    Int?
+  claim_point_cost  Int          @default(0)
+  is_free_claim     Boolean?
   terms_conditions  String       @default("")
   PromoCode         PromoCode[]
   promoReward       PromoReward?
@@ -332,6 +335,7 @@ model Promo {
 }
 
 model PromoRule {
+  total_min                              String?
   promo_rule_id                           String   @id @default(uuid())
   promo_id                                String   @unique
   runchise_promo_rule_id                  Int      @unique
@@ -566,6 +570,7 @@ model UserBirthdayTreat {
 }
 
 enum RedeemedType {
+  general
   loyalty
   birthday
 }
