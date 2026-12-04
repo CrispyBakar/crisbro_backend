@@ -15,7 +15,8 @@
     "worker:customer-birthday": "node src/jobs/customer-birthday/worker.js",
     "queue:reset": "node scripts/reset-queue.js",
     "db:migrate": "bash scripts/db-migrate.sh",
-    "db:unlock": "node scripts/db-unlock.mjs"
+    "db:unlock": "node scripts/db-unlock.mjs",
+    "test:security:postgres": "jest --runInBand --testMatch \"**/security-postgres.integration.js\""
   },
   "keywords": [],
   "author": "",
@@ -40,6 +41,7 @@
     "p-limit": "^7.3.2",
     "pg": "^8.21.0",
     "serverless-http": "^3.2.0",
+    "sharp": "^0.35.6",
     "swagger-ui-express": "^5.0.1",
     "web-push": "^3.6.7",
     "zod": "^3.25.76"

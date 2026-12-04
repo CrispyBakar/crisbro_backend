@@ -1,3 +1,4 @@
+const safeLogger = require("../../lib/safeLogger");
 require("dotenv").config({ quiet: true });
 
 const { Worker } = require("bullmq");
@@ -22,22 +23,22 @@ const worker = new Worker(
 );
 
 worker.on("error", (error) => {
-  console.error("Product sync worker error:", error);
+  safeLogger.error("jobs.product-sync.worker:25", error);
 });
 
 worker.on("failed", (job, error) => {
-  console.error(`Product sync job ${job?.id} gagal:`, error);
+  safeLogger.error("jobs.product-sync.worker:29", error);
 });
 
 worker.on("completed", (job, result) => {
-  console.info(`Product sync completed: ${JSON.stringify(result)}`);
+  safeLogger.info("jobs.product-sync.worker:33");
 });
 
 registerProductSyncScheduler()
   .then(() => {
-    console.log("Product sync scheduler aktif setiap hari jam 02:00.");
+    safeLogger.log("jobs.product-sync.worker:38");
   })
   .catch((error) => {
-    console.error("Gagal mendaftarkan product sync scheduler:", error);
+    safeLogger.error("jobs.product-sync.worker:41", error);
     process.exit(1);
   });

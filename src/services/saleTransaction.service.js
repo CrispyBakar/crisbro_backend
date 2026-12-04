@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const { Prisma } = require("@prisma/client");
 const prisma = require("../lib/prisma");
 const { parseDate } = require("../utils/datetime");
@@ -267,9 +268,7 @@ async function generateSaleTransactionsFromRunchise(customer_id) {
     // bisa disimpan secara idempoten.
     if (parseSaleTransactionId(transaction.id) === null) {
       summary.skipped_missing_runchise_id += 1;
-      console.warn(
-        `Transaction without runchise id (sales_no: ${transaction.sales_no}), skip`,
-      );
+      safeLogger.warn("services.saleTransaction.service:270");
       continue;
     }
 
@@ -279,9 +278,7 @@ async function generateSaleTransactionsFromRunchise(customer_id) {
 
     if (!location) {
       summary.skipped_location_not_found += 1;
-      console.warn(
-        `Location not found for runchise_id: ${transaction.location_id}, skip transaction ${transaction.id}`,
-      );
+      safeLogger.warn("services.saleTransaction.service:282");
       continue;
     }
 
@@ -335,9 +332,7 @@ async function syncSaleTransactionsForCustomer(customer, context) {
     // disimpan secara idempoten.
     if (runchiseId === null) {
       summary.skipped_missing_runchise_id += 1;
-      console.warn(
-        `Transaction without runchise id (sales_no: ${trx.sales_no}), skip`,
-      );
+      safeLogger.warn("services.saleTransaction.service:338");
       continue;
     }
 
@@ -393,9 +388,7 @@ async function syncSaleTransactionsForCustomer(customer, context) {
 
     if (!location) {
       summary.skipped_location_not_found += 1;
-      console.warn(
-        `Location not found for runchise_id: ${transaction.location_id}, skip transaction ${transaction.id}`,
-      );
+      safeLogger.warn("services.saleTransaction.service:396");
       return;
     }
 

@@ -17,7 +17,6 @@ const ALLOWED_CREATE_FIELDS = [
   "phone",
   "role",
   "referral_code",
-  "no_referensi",
   "status",
 ];
 const ALLOWED_UPDATE_FIELDS = [
@@ -27,7 +26,6 @@ const ALLOWED_UPDATE_FIELDS = [
   "phone",
   "role",
   "referral_code",
-  "no_referensi",
   "status",
 ];
 
@@ -123,6 +121,10 @@ async function updateUserService(user_id, payload) {
       const nextPhone = normalizePhone(data.phone);
       uniqueChecks.push({ phone: { in: phoneVariants(nextPhone) } });
       data.phone = nextPhone;
+      if (nextPhone !== normalizePhone(user.phone)) {
+        data.phone_verified = false;
+        data.no_referensi = null;
+      }
     }
     if (
       data.referral_code !== undefined &&
@@ -170,7 +172,7 @@ async function updateUserService(user_id, payload) {
         where: { user_id: user_id },
         data,
       });
-      if (passwordChanged) await revokeUserSessions(user_id, tx);
+      if (passwordChanged || data.role !== undefined || data.status !== undefined || data.phone !== undefined) await revokeUserSessions(user_id, tx);
       return result;
     });
 

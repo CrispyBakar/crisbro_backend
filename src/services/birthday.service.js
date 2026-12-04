@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const { Prisma } = require("@prisma/client");
 const prisma = require("../lib/prisma");
 const { connection } = require("../lib/redis");
@@ -83,10 +84,7 @@ async function greetDevice(subscription, message, dateLabel) {
     if (summary.sent > 0) return "sent";
     result = summary.expired > 0 ? "expired" : "failed";
   } catch (error) {
-    console.error(
-      `[birthday] ucapan ke ${subscription.push_subscription_id} gagal:`,
-      error.message,
-    );
+    safeLogger.error("services.birthday.service:86", error);
     result = "failed";
   }
 
@@ -157,84 +155,35 @@ async function handleBirthdayCustomer(
   const existingTreat = await findExistingTreat();
   if (existingTreat) return alreadyHasTreat(existingTreat);
 
-  // Cari promo aktif dengan tipe birthday_promo yang memiliki promo_code tersedia (belum diklaim)
-  const birthdayPromoCode = await prisma.promoCode.findFirst({
-    where: {
-      promo: {
-        promo_type: "birthday_promo",
-        status: "active",
-      },
-      is_claimed: false,
-      status: "active",
-    },
-    orderBy: { created_at: "asc" }, // Ambil yang paling lama belum dipakai (FIFO)
-  });
-
-  if (!birthdayPromoCode) {
-    console.error(
-      `[birthday] Tidak ditemukan promo_code untuk birthday_promo. Customer: ${customer.customer_id}`,
-    );
-    return {
-      success: false,
-      error: "NO_AVAILABLE_BIRTHDAY_PROMO",
-      customer_id: customer.customer_id,
-    };
-  }
-
-  try {
-    // Gunakan transaction untuk memastikan atomicity:
-    // 1. Update promo_code menjadi claimed
-    // 2. Insert record ke UserBirthdayTreat
-    const result = await prisma.$transaction(async (tx) => {
-      // Tandai promo_code sudah digunakan untuk birthday treat ini
-      await tx.promoCode.update({
-        where: { promo_code_id: birthdayPromoCode.promo_code_id },
-        data: { is_claimed: true },
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const result = await prisma.$transaction(async (tx) => {
+        const code = await tx.promoCode.findFirst({
+          where: { promo: { promo_type: "birthday_promo", status: "active" }, is_claimed: false, status: "active" },
+          orderBy: { created_at: "asc" },
+        });
+        if (!code) return null;
+        const reserved = await tx.promoCode.updateMany({
+          where: { promo_code_id: code.promo_code_id, is_claimed: false, status: "active", promo: { status: "active", promo_type: "birthday_promo" } },
+          data: { is_claimed: true },
+        });
+        if (!reserved.count) throw Object.assign(new Error("Reservation conflict"), { code: "RESERVATION_CONFLICT" });
+        return tx.userBirthdayTreat.create({ data: {
+          ...treatKey, birthday_date: new Date(Date.UTC(parts.year, parts.month - 1, parts.day)),
+          promo_code_id: code.promo_code_id, status: "pending",
+        } });
       });
-
-      // Buat record birthday treat untuk customer
-      const birthdayTreat = await tx.userBirthdayTreat.create({
-        data: {
-          ...treatKey,
-          birthday_date: new Date(
-            Date.UTC(parts.year, parts.month - 1, parts.day),
-          ),
-          promo_code_id: birthdayPromoCode.promo_code_id,
-          status: "pending",
-        },
-      });
-
-      return birthdayTreat;
-    });
-
-    console.log(
-      `[birthday] Birthday treat berhasil dibuat untuk customer ${customer.customer_id}, promo_code: ${birthdayPromoCode.code ?? birthdayPromoCode.promo_code_id}`,
-    );
-
-    return {
-      success: true,
-      user_birthday_id: result.user_birthday_id,
-      customer_id: customer.customer_id,
-      promo_code_id: birthdayPromoCode.promo_code_id,
-      status: result.status,
-    };
-  } catch (error) {
-    if (error.code === "P2002") {
-      const existingTreat = await findExistingTreat();
-      if (existingTreat) return alreadyHasTreat(existingTreat);
+      if (!result) return { success: false, error: "NO_AVAILABLE_BIRTHDAY_PROMO", customer_id: customer.customer_id };
+      return { success: true, user_birthday_id: result.user_birthday_id, customer_id: customer.customer_id, promo_code_id: result.promo_code_id, status: result.status };
+    } catch (error) {
+      if (error.code === "P2002") {
+        const existing = await findExistingTreat();
+        if (existing) return alreadyHasTreat(existing);
+      }
+      if (!["P2002", "P2034", "RESERVATION_CONFLICT"].includes(error.code) || attempt === 2) {
+        return { success: false, error: "CREATE_BIRTHDAY_TREAT_FAILED", customer_id: customer.customer_id };
+      }
     }
-
-    console.error(
-      `[birthday] Gagal membuat birthday treat untuk customer ${customer.customer_id}:`,
-      error.message,
-    );
-
-    return {
-      success: false,
-      error: "CREATE_BIRTHDAY_TREAT_FAILED",
-      customer_id: customer.customer_id,
-      message: error.message,
-    };
   }
 }
 
@@ -306,40 +255,30 @@ async function expireOldBirthdayTreats({ now = new Date() } = {}) {
     // Proses satu per satu dengan transaction untuk atomicity + rollback promo_code
     for (const treat of unclaimedTreats) {
       try {
-        await prisma.$transaction([
-          // 1. Update status treat menjadi expired_unclaimed
-          prisma.userBirthdayTreat.update({
-            where: { user_birthday_id: treat.user_birthday_id },
-            data: {
-              status: "expired_unclaimed",
-              expired_at: now,
-            },
-          }),
-          // 2. Rollback promo_code supaya bisa dipakai customer lain
-          prisma.promoCode.update({
-            where: { promo_code_id: treat.promo_code_id },
-            data: { is_claimed: false },
-          }),
-        ]);
+        const expired = await prisma.$transaction(async (tx) => {
+          const changed = await tx.userBirthdayTreat.updateMany({
+            where: { user_birthday_id: treat.user_birthday_id, status: "pending", created_at: { lt: claimDeadline } },
+            data: { status: "expired_unclaimed", expired_at: now },
+          });
+          if (!changed.count) return false;
+          await tx.promoCode.update({ where: { promo_code_id: treat.promo_code_id }, data: { is_claimed: false } });
+          return true;
+        });
+        if (!expired) continue;
 
         results.unclaimed_expired++;
-        console.log(
-          `[birthday] Expired UNCLAIMED: customer ${treat.customer_id}, promo_code di-rollback`,
-        );
+        safeLogger.log("services.birthday.service:272");
       } catch (err) {
         results.errors.push({
           type: "unclaimed",
           user_birthday_id: treat.user_birthday_id,
           error: err.message,
         });
-        console.error(
-          `[birthday] Gagal expire unclaimed treat ${treat.user_birthday_id}:`,
-          err.message,
-        );
+        safeLogger.error("services.birthday.service:281", err);
       }
     }
   } catch (error) {
-    console.error(`[birthday] Gagal fetch unclaimed treats:`, error.message);
+    safeLogger.error("services.birthday.service:288", error);
     results.errors.push({ type: "unclaimed_fetch", error: error.message });
   }
 
@@ -363,61 +302,42 @@ async function expireOldBirthdayTreats({ now = new Date() } = {}) {
       },
     });
 
-    const ids = toExpire.map((t) => t.user_birthday_id);
-
-    // 2. Update status di lokal database.
-    if (ids.length > 0) {
-      await prisma.userBirthdayTreat.updateMany({
-        where: { user_birthday_id: { in: ids } },
-        data: {
-          status: "expired_redeem_timeout",
-          expired_at: now,
-        },
-      });
-    }
-
     // Deactivate promo_code di Runchise supaya tidak bisa dipakai lagi.
     for (const treat of toExpire) {
       if (!treat.promo_code_id) {
-        console.warn(
-          `[birthday] Treat ${treat.user_birthday_id} tidak memiliki promo_code_id, tidak bisa dinonaktifkan.`,
-        );
+        safeLogger.warn("services.birthday.service:328");
         continue;
       }
 
       try {
         await deactivatePromoCodeById(treat.promo_code_id);
+        // Record completion only after the remote deactivation succeeds. Failed
+        // calls remain claimed/overdue and are retried by the next worker run.
+        const changed = await prisma.userBirthdayTreat.updateMany({
+          where: { user_birthday_id: treat.user_birthday_id, status: "claimed", expired_at: null },
+          data: { status: "expired_redeem_timeout", expired_at: now },
+        });
+        results.redeem_expired += changed.count;
       } catch (err) {
         results.errors.push({
           type: "redeem_deactivate",
           user_birthday_id: treat.user_birthday_id,
           error: err.message,
         });
-        console.error(
-          `[birthday] Gagal menonaktifkan promo_code ${treat.promo_code_id} pada runchise untuk expired redeem timeout:`,
-          err.message,
-        );
+        safeLogger.error("services.birthday.service:342", err);
       }
     }
 
-    results.redeem_expired = toExpire.length;
 
     if (toExpire.length > 0) {
-      console.log(
-        `[birthday] ${toExpire.length} treats EXPIRED REDEEM TIMEOUT (lewat 7 hari dari claim date)`,
-      );
+      safeLogger.log("services.birthday.service:352");
     }
   } catch (error) {
-    console.error(
-      `[birthday] Gagal expire redeem timeout treats:`,
-      error.message,
-    );
+    safeLogger.error("services.birthday.service:357", error);
     results.errors.push({ type: "redeem_expire", error: error.message });
   }
 
-  console.log(
-    `[birthday] Expire summary: ${results.unclaimed_expired} unclaimed, ${results.redeem_expired} redeem timeout, ${results.errors.length} errors`,
-  );
+  safeLogger.log("services.birthday.service:364");
 
   return {
     success: results.errors.length === 0,
@@ -437,10 +357,7 @@ async function deactivatePromoCodeById(promo_code_id) {
     const promo_id = promoCode?.promo?.promo_id;
 
     if (!promoCode || !promo_id) {
-      console.error(
-        `[birthday] Promo code dengan ID ${promo_code_id} tidak ditemukan atau tidak memiliki promo terkait.`,
-      );
-      return;
+      throw new Error("Birthday promo code missing");
     }
 
     await prisma.promoCode.update({
@@ -451,14 +368,10 @@ async function deactivatePromoCodeById(promo_code_id) {
     });
 
     await deactivatePromoCode(promo_id, promo_code_id);
-    console.log(
-      `[birthday] Promo code ${promo_code_id} berhasil dinonaktifkan.`,
-    );
+    safeLogger.log("services.birthday.service:400");
   } catch (error) {
-    console.error(
-      `[birthday] Gagal menonaktifkan promo_code ${promo_code_id}:`,
-      error.message,
-    );
+    safeLogger.error("services.birthday.service:404", error);
+    throw error;
   }
 }
 
@@ -509,91 +422,39 @@ async function claimCustomerBirthdayTreat(user_id) {
   }
 
   const now = new Date();
-  let userBirthdayId;
-
-  try {
-    // Update birthday treat status to claimed
-    const claimedTreat = await prisma.userBirthdayTreat.update({
-      where: {
-        customer_id_treat_year: {
-          customer_id: customer.customer_id,
-          treat_year: new Date().getFullYear(),
-        },
-        status: "pending",
-      },
-      data: {
-        status: "claimed",
-        claimed_at: now,
-      },
+  return prisma.$transaction(async (tx) => {
+    const claimedTreat = await tx.userBirthdayTreat.update({
+      where: { customer_id_treat_year: { customer_id: customer.customer_id, treat_year: getWibDateParts(now).year },
+        status: "pending", created_at: { gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) } },
+      data: { status: "claimed", claimed_at: now },
     });
-
-    if (!claimedTreat) {
-      throw new Error("No pending birthday treat found for this customer");
-    }
-
-    userBirthdayId = claimedTreat.user_birthday_id;
-
-    // Create a redeem transaction for the birthday treat.
-    const redeemTransaction = await prisma.redeemTransaction.create({
-      data: {
-        promo_code_id: claimedTreat.promo_code_id,
-        customer_id: customer.customer_id,
-        redeemed_type: "birthday",
-      },
-    });
-
+    const reservedCode = await tx.promoCode.findUnique({ where: { promo_code_id: claimedTreat.promo_code_id, status: "active", is_claimed: true, promo: { promo_type: "birthday_promo", status: "active" } } });
+    if (!reservedCode) throw Object.assign(new Error("Birthday voucher unavailable"), { status: 409, code: "BIRTHDAY_UNAVAILABLE", expose: true });
+    await tx.redeemTransaction.create({ data: {
+      promo_code_id: claimedTreat.promo_code_id, customer_id: customer.customer_id, redeemed_type: "birthday",
+    } });
     return claimedTreat;
-  } catch (error) {
-    // Fallback delete user birthday claimed
-    if (!userBirthdayId)
-      throw new Error(
-        `Failed to claim, userBirthdayId and promoCodeId undefined`,
-      );
-
-    await prisma.$transaction(async (tx) => {
-      const treat = await tx.userBirthdayTreat.findUnique({
-        where: { user_birthday_id: userBirthdayId },
-        select: { promo_code_id: true }, // sesuaikan nama field relasinya
-      });
-
-      if (!treat) throw new Error("Birthday treat tidak ditemukan");
-
-      await tx.userBirthdayTreat.delete({
-        where: { user_birthday_id: userBirthdayId },
-      });
-
-      const promocode = await tx.promoCode.update({
-        where: { promo_code_id: treat.promo_code_id },
-        data: { is_claimed: false },
-      });
-    });
-
-    throw `Anda sudah pernah melakukan klaim. Jika belum pernah silahkan hubungi admin`;
-  }
+  });
 }
 
-async function getBirthdayPromoInformation(promo_code_id) {
+async function getBirthdayPromoInformation(promo_code_id, user_id) {
+  const denied = () => Object.assign(new Error("Promo not found"), { status: 404, code: "PROMO_NOT_FOUND", expose: true });
+  if (!user_id) throw denied();
+  const customer = await prisma.customer.findUnique({ where: { user_id }, select: { customer_id: true } });
+  if (!customer || !await prisma.userBirthdayTreat.findFirst({ where: { customer_id: customer.customer_id, promo_code_id, status: { in: ["pending", "claimed"] } } })) throw denied();
   if (!promo_code_id) throw new Error("promo_code_id is required");
 
   const promoCode = await prisma.promoCode.findUnique({
-    where: { promo_code_id },
+    where: { promo_code_id, promo: { promo_type: "birthday_promo" } },
     select: {
       promo_code_id: true,
-      usage_type: true,
       status: true,
-      maximum_usage: true,
-      runchise_id: true,
-      is_claimed: true,
       promo: {
         select: {
           promo_id: true,
-          runchise_id: true,
           name: true,
           status: true,
           channel: true,
-          created_at: true,
-          updated_at: true,
-          goal: true,
           promo_type: true,
           location_ids: true,
           product_ids: true,
@@ -603,7 +464,7 @@ async function getBirthdayPromoInformation(promo_code_id) {
     },
   });
 
-  if (!promoCode) throw new Error("Promo doesn't exist.");
+  if (!promoCode) throw denied();
 
   const products = await prisma.products.findMany({
     where: {

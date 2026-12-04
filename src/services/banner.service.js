@@ -1,3 +1,4 @@
+const { assertRedirect } = require("../lib/redirectUrl");
 const prisma = require("../lib/prisma");
 const { Prisma } = require("@prisma/client");
 const { parseDate, parseTime } = require("../utils/datetime");
@@ -31,6 +32,7 @@ function withImageUrl(banner) {
 }
 
 async function uploadBannerService(data) {
+  assertRedirect(data);
   const banner = await prisma.$transaction(async (tx) => {
     // Lock per transaksi supaya dua upload bersamaan tidak sama-sama lolos
     // pengecekan jumlah lalu membuat banner ke-4.
@@ -87,10 +89,12 @@ async function editBannerService(bannerId, data) {
   }
 
   try {
-    const banner = await prisma.banner.update({
-      where: { banner_id: bannerId },
-      data: updateData,
-      select: bannerSelect,
+    const banner = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${bannerId}))`;
+      const existing = await tx.banner.findUnique({ where: { banner_id: bannerId } });
+      if (!existing) throw new BannerError(404, "BANNER_NOT_FOUND", "Banner tidak ditemukan");
+      assertRedirect({ ...existing, ...updateData });
+      return tx.banner.update({ where: { banner_id: bannerId }, data: updateData, select: bannerSelect });
     });
 
     return withImageUrl(banner);

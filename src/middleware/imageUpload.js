@@ -1,3 +1,4 @@
+const { validateImage } = require("../lib/validatedImage");
 const busboy = require("busboy");
 const { badRequest } = require("../utils/responseReuest");
 
@@ -22,18 +23,18 @@ function imageUpload({ fieldName, maxBytes, allowedMimeTypes }) {
     try {
       parser = busboy({
         headers: req.headers,
-        limits: { files: 1, fileSize: maxBytes, fields: 20 },
+        limits: { files: 1, fileSize: maxBytes, fields: 20, fieldSize: 8192, fieldNameSize: 100, parts: 21 },
       });
     } catch {
       return badRequest({ res, code: 400, error: "Body multipart tidak valid" });
     }
 
-    const fields = {};
+    const fields = Object.create(null);
     let file = null;
     let uploadError = null;
     let finished = false;
 
-    function finish(error) {
+    async function finish(error) {
       if (finished) return;
       finished = true;
 
@@ -42,12 +43,17 @@ function imageUpload({ fieldName, maxBytes, allowedMimeTypes }) {
         return badRequest({ res, code: failure.code, error: failure.error });
       }
 
+      if (file) {
+        try { file = await validateImage(file, maxBytes); }
+        catch { return badRequest({ res, code: 422, error: "Invalid image content" }); }
+      }
       req.body = fields;
       req.file = file;
       return next();
     }
 
-    parser.on("field", (name, value) => {
+    parser.on("field", (name, value, info) => {
+      if (info.valueTruncated || info.nameTruncated) uploadError = { code: 413, error: "Multipart field too large" };
       fields[name] = value;
     });
 
@@ -88,11 +94,26 @@ function imageUpload({ fieldName, maxBytes, allowedMimeTypes }) {
       });
     });
 
+    for (const event of ["filesLimit", "fieldsLimit", "partsLimit"]) parser.on(event, () => { uploadError = { code: 413, error: "Multipart limit exceeded" }; });
+
     parser.on("error", () =>
       finish({ code: 400, error: "Body multipart tidak valid" }),
     );
     parser.on("close", () => finish());
 
+    const totalLimit = maxBytes + 192 * 1024;
+    if (Number(req.headers["content-length"]) > totalLimit || (Buffer.isBuffer(req.rawBody) && req.rawBody.length > totalLimit)) {
+      return finish({ code: 413, error: "Request too large" });
+    }
+    let received = 0;
+    req.on("data", chunk => {
+      received += chunk.length;
+      if (received > totalLimit) {
+        req.unpipe(parser);
+        req.resume();
+        finish({ code: 413, error: "Request too large" });
+      }
+    });
     if (Buffer.isBuffer(req.rawBody)) {
       parser.end(req.rawBody);
     } else {

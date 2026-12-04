@@ -1,14 +1,15 @@
+const safeLogger = require("./lib/safeLogger");
 // Load environment variables (.env)
 require("dotenv").config({ quiet: true });
 
 function logFatalError(type, error) {
   const value = error instanceof Error ? error : new Error(String(error));
-  console.error(`[${new Date().toISOString()}] ${type}:`, value);
+  safeLogger.error("index:6", value);
 }
 
 // Log errors that escape Express. Exit after an uncaught error because the
 // process may be left in an inconsistent state; nodemon/platform runtime will
-// restart it and the complete stack remains visible in the terminal/logs.
+// restart it; sanitized error metadata remains in the logs.
 process.on("unhandledRejection", (reason) => {
   logFatalError("Unhandled promise rejection", reason);
   process.exit(1);
@@ -133,21 +134,16 @@ if (require.main === module) {
     // them. Ignoring the argument makes nodemon report a misleading
     // "clean exit" when, for example, the port is already occupied.
     if (error) {
-      console.error(
-        `[${new Date().toISOString()}] Server gagal berjalan di port ${port}:`,
-        error,
-      );
+      safeLogger.error("index:136", error);
       process.exitCode = 1;
       return;
     }
 
-    console.log(`Server running on port ${port}`);
+    safeLogger.log("index:144");
   });
 
   server.on("close", () => {
-    console.warn(
-      `[${new Date().toISOString()}] HTTP server ditutup; proses akan berhenti bila tidak ada pekerjaan lain.`,
-    );
+    safeLogger.warn("index:148");
   });
 }
 

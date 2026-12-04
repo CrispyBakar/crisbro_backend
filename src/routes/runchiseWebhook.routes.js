@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const express = require("express");
 const { createHash, createHmac } = require("node:crypto");
 const { z } = require("zod");
@@ -56,9 +57,7 @@ function digest(value) {
 router.post("/sale-transactions", async (req, res) => {
   const signature = req.get("x-signature") ?? "";
   if (!/^[0-9a-f]{64}$/.test(signature) || !Buffer.isBuffer(req.rawBody) || req.body === undefined) {
-    console.warn(
-      "[sale-webhook] Request diabaikan: format signature atau body tidak valid",
-    );
+    safeLogger.warn("routes.runchiseWebhook.routes:59");
     return res.status(200).end();
   }
 
@@ -71,7 +70,7 @@ router.post("/sale-transactions", async (req, res) => {
     .digest("hex");
 
   if (!safeEqual(signature, expectedSignature)) {
-    console.warn("[sale-webhook] Request diabaikan: signature tidak cocok");
+    safeLogger.warn("routes.runchiseWebhook.routes:74");
     return res.status(200).end();
   }
 
@@ -84,7 +83,7 @@ router.post("/sale-transactions", async (req, res) => {
       code: issue.code,
       ...("expected" in issue ? { expected: issue.expected } : {}),
     }));
-    console.warn("[sale-webhook] Payload tidak valid", { issues });
+    safeLogger.warn("routes.runchiseWebhook.routes:87", { issues });
     return res.status(422).json({
       message: "Payload sale transaction tidak valid",
       issues,
@@ -111,14 +110,14 @@ router.post("/sale-transactions", async (req, res) => {
       removeOnComplete: { age: 86400, count: 10000 },
       removeOnFail: { age: 7 * 86400, count: 10000 },
     });
-    console.info("[sale-webhook] Event diterima oleh antrean", {
+    safeLogger.info("routes.runchiseWebhook.routes:114", {
       event: eventName,
       transactionId: transaction.id,
       jobId: job.id,
     });
     return res.status(200).end();
   } catch (error) {
-    console.error("[sale-webhook] Gagal memasukkan event ke antrean", {
+    safeLogger.error("routes.runchiseWebhook.routes:121", {
       event: eventName,
       transactionId: transaction.id,
       error: error.message,

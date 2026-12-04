@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const prisma = require("../lib/prisma");
 const { getWebPush } = require("../lib/webPush");
 
@@ -84,9 +85,7 @@ async function sendOne(webpush, row, payload) {
     }
 
     // Endpoint adalah URL rahasia milik device; cukup log id-nya
-    console.error(
-      `[push] gagal dikirim ke ${row.push_subscription_id}: ${err.statusCode ?? "-"} ${err.message}`,
-    );
+    safeLogger.error("services.push.service:87");
     return "failed";
   }
 }
@@ -127,7 +126,7 @@ async function notifyUserSafely(user_id, message) {
   try {
     return await sendPushToUser(user_id, message);
   } catch (error) {
-    console.error(`[push] notifikasi ke user ${user_id} gagal:`, error.message);
+    safeLogger.error("services.push.service:130", error);
     return null;
   }
 }
@@ -142,7 +141,7 @@ async function notifyStaffSafely(message, roles = ["admin", "marketing"]) {
     });
     return await sendToSubscriptions(rows, message);
   } catch (error) {
-    console.error("[push] notifikasi ke staf gagal:", error.message);
+    safeLogger.error("services.push.service:145", error);
     return null;
   }
 }
@@ -243,10 +242,7 @@ async function processPendingBroadcasts() {
         ...totals,
       });
     } catch (error) {
-      console.error(
-        `[push] broadcast ${broadcast.push_broadcast_id} gagal:`,
-        error,
-      );
+      safeLogger.error("services.push.service:246", error);
       await prisma.pushBroadcast.update({
         where: { push_broadcast_id: broadcast.push_broadcast_id },
         data: {

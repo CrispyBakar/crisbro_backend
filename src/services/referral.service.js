@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const { Prisma } = require("@prisma/client");
 const prisma = require("../lib/prisma");
 const { generateRandomUniqueCode } = require("../utils/generateReferralCode");
@@ -371,11 +372,8 @@ async function validateReferralCodeService({ user_id }) {
 
     // Poin yang sudah masuk gagal dikembalikan. Referral dibiarkan completed
     // agar retry tidak menambah poin dua kali; perlu dicek manual.
-    console.error(
-      `Referral ${pendingReferral.referral_id} perlu dicek manual: ` +
-        "penambahan poin Runchise sebagian berhasil dan gagal dikembalikan",
-      pointAdjustment.error,
-    );
+    safeLogger.error("services.referral.service:374", `Referral ${pendingReferral.referral_id} perlu dicek manual: ` +
+        "penambahan poin Runchise sebagian berhasil dan gagal dikembalikan", pointAdjustment.error);
     return {
       code: 502,
       message:

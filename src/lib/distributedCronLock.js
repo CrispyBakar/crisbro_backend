@@ -1,3 +1,4 @@
+const safeLogger = require("./safeLogger");
 const { createAdvisoryLockClient } = require('./advisoryLockClient');
 
 // Namespace ini membedakan lock cron Runchise dari advisory lock aplikasi lain.
@@ -73,12 +74,12 @@ async function withDistributedCronLock({
           lockId,
         ])
         .catch((error) => {
-          console.error(`[${jobName}] failed to release advisory lock:`, error.message);
+          safeLogger.error("lib.distributedCronLock:76", error);
         });
     }
 
     await client?.end().catch((error) => {
-      console.error(`[${jobName}] failed to close lock connection:`, error.message);
+      safeLogger.error("lib.distributedCronLock:81", error);
     });
     locallyRunning.delete(lockId);
   }

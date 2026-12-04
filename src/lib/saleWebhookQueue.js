@@ -1,3 +1,4 @@
+const safeLogger = require("./safeLogger");
 const { Queue } = require("bullmq");
 const { createRedis } = require("./redis");
 
@@ -15,7 +16,7 @@ function getSaleWebhookQueue() {
 
     const queue = new Queue("customer-sync", { connection });
     queue.on("error", (error) => {
-      console.error("Sale webhook queue error:", error.message);
+      safeLogger.error("lib.saleWebhookQueue:18", error);
     });
     readyQueue = queue.waitUntilReady().then(() => queue).catch(async (error) => {
       connection.disconnect();

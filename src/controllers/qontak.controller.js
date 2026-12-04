@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const {
   sendMessageViaBot,
 } = require("../integration/qontak/qontak.integration");
@@ -6,17 +7,7 @@ const {
   requestPasswordResetByPhone,
 } = require("../services/auth.service");
 const { badRequest, successRequest } = require("../utils/responseReuest");
-const { serializeAuthUser } = require("./auth.controller");
 
-function flattenAxiosError(error) {
-  const data = error.response?.data;
-
-  if (!data) return error.message;
-  if (typeof data === "string") return data;
-
-  // kalau object/array -> flatten jadi satu string
-  return JSON.stringify(data);
-}
 
 const failed_message = `Verifikasi akun *Crisbro* kamu belum berhasil. ❌\nDimohon untuk tidak merubah format pesan sebelum dikirim.\nSilahkan mengirim permintaan ulang melalui *Crisbro* app.`;
 
@@ -43,7 +34,7 @@ async function sendBotMessageSafely({ room_id, text }) {
   } catch (error) {
     // Delivery of the reply must not turn an already received webhook into a
     // failed request, otherwise Qontak will retry the same interaction.
-    console.error("Failed to send Qontak bot reply:", flattenAxiosError(error));
+    safeLogger.error("controllers.qontak.controller:46", error);
   }
 }
 
@@ -56,10 +47,7 @@ async function replyResetPasswordLink({ res, room_id, phone }) {
     const reset = await requestPasswordResetByPhone(phone);
     if (reset) text = resetPasswordMessage(reset);
   } catch (error) {
-    console.error(
-      "Qontak reset password request failed:",
-      flattenAxiosError(error),
-    );
+    safeLogger.error("controllers.qontak.controller:59", error);
   }
 
   await sendBotMessageSafely({ room_id, text });
@@ -91,8 +79,8 @@ async function receiveQontakMessageInteraction(req, res) {
     });
   }
 
-  console.log("room_id: ", room_id);
-  console.log("Phone: ", phone);
+  safeLogger.log("controllers.qontak.controller:94", room_id);
+  safeLogger.log("controllers.qontak.controller:95", phone);
 
   try {
     // Validate is crisbro validation message.
@@ -109,7 +97,7 @@ async function receiveQontakMessageInteraction(req, res) {
     if (identifier[0] !== "AKTIVASI CRISBRO")
       return successRequest({ res, data: null, code: 200 });
 
-    const [_, noRef] = identifier[2].split(":") ?? undefined;
+    const noRef = identifier[2]?.startsWith("No.ref:") ? identifier[2].slice(7) : undefined;
 
     // Verify phone
     const verify = await verifyUserPhone({ raw_phone: phone, noRef: noRef });
@@ -117,7 +105,7 @@ async function receiveQontakMessageInteraction(req, res) {
     if (!verify) {
       await sendBotMessageSafely({ room_id, text: failed_message });
 
-      console.log(serializeAuthUser(verify));
+      safeLogger.info("activation.rejected");
       return successRequest({
         res,
         code: 200,
@@ -129,13 +117,10 @@ async function receiveQontakMessageInteraction(req, res) {
     // Success and send message to customer
     await sendBotMessageSafely({ room_id, text: success_message });
 
-    console.log(serializeAuthUser(verify));
+    safeLogger.info("activation.completed", { user_id: verify.user_id });
     return successRequest({ res, code: 200, data: null });
   } catch (error) {
-    console.error(
-      "Qontak phone verification failed:",
-      flattenAxiosError(error),
-    );
+    safeLogger.error("controllers.qontak.controller:135", error);
     await sendBotMessageSafely({ room_id, text: failed_message });
 
     // A verification error is a processed webhook, not a transport failure.

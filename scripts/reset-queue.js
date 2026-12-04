@@ -1,3 +1,4 @@
+const safeLogger = require("../src/lib/safeLogger");
 // Reset BullMQ queue customer-sync / customer-point-daily / product-sync untuk testing worker.
 //
 // Pemakaian:
@@ -41,7 +42,7 @@ async function main() {
 
 main()
   .catch((error) => {
-    console.error("Gagal reset queue:", error);
+    safeLogger.error("queue.reset.failed", error);
     process.exitCode = 1;
   })
   .finally(async () => {

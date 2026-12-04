@@ -1,3 +1,4 @@
+const { validRedirect } = require("../../lib/redirectUrl");
 const { z } = require("zod");
 const { parseDate, parseTime } = require("../../utils/datetime");
 
@@ -14,7 +15,7 @@ const optionalTime = z
     message: "Waktu tidak valid; gunakan HH:mm atau HH:mm:ss",
   });
 
-const createBannerSchema = z.object({
+const bannerFields = z.object({
   title: z
     .string({ required_error: "Title is required" })
     .trim()
@@ -31,7 +32,9 @@ const createBannerSchema = z.object({
   url: z.string().optional(),
 });
 
-const editBannerSchema = createBannerSchema.partial();
+const createBannerSchema = bannerFields.refine(data => validRedirect(data.redirect_type, data.url), { message: "Invalid banner redirect URL", path: ["url"] });
+// Partial updates need the stored values; the service validates under a DB lock.
+const editBannerSchema = bannerFields.partial();
 
 const bannerParamsSchema = z.object({
   banner_id: z

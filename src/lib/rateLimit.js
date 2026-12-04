@@ -275,6 +275,7 @@ async function pruneRateLimitCounters() {
 }
 
 module.exports = {
+  PrismaRateLimitStore,
   authIpLimiter,
   emailVerificationUserLimiter,
   forgotPasswordEmailLimiter,

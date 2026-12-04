@@ -3,7 +3,7 @@
 // jadi test tidak menyentuh database/Redis/network sama sekali.
 
 jest.mock("../src/lib/prisma", () => ({
-  $transaction: jest.fn((ops) => Promise.all(ops)),
+  $transaction: jest.fn(),
   userBirthdayTreat: {
     findMany: jest.fn(),
     update: jest.fn(),
@@ -46,13 +46,14 @@ function mockPromoCodeFound() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  prisma.$transaction.mockImplementation(fn => fn(prisma));
   jest.spyOn(console, "log").mockImplementation(() => {});
   jest.spyOn(console, "error").mockImplementation(() => {});
   jest.spyOn(console, "warn").mockImplementation(() => {});
 
   // Default: tidak ada treat yang perlu di-expire.
   prisma.userBirthdayTreat.findMany.mockResolvedValue([]);
-  prisma.userBirthdayTreat.updateMany.mockResolvedValue({ count: 0 });
+  prisma.userBirthdayTreat.updateMany.mockResolvedValue({ count: 1 });
   prisma.userBirthdayTreat.update.mockResolvedValue({});
   prisma.promoCode.update.mockResolvedValue({});
   deactivatePromoCode.mockResolvedValue({});
@@ -80,8 +81,8 @@ describe("expireOldBirthdayTreats - SKENARIO 1 (unclaimed 24 jam)", () => {
     const result = await expireOldBirthdayTreats({ now: NOW });
 
     expect(result.unclaimed_expired).toBe(1);
-    expect(prisma.userBirthdayTreat.update).toHaveBeenCalledWith({
-      where: { user_birthday_id: "treat-1" },
+    expect(prisma.userBirthdayTreat.updateMany).toHaveBeenCalledWith({
+      where: { user_birthday_id: "treat-1", status: "pending", created_at: { lt: new Date(NOW.getTime() - 86400000) } },
       data: {
         status: "expired_unclaimed",
         expired_at: NOW,
@@ -165,7 +166,7 @@ describe("expireOldBirthdayTreats - SKENARIO 2 (redeem timeout 7 hari)", () => {
 
     // updateMany dipanggil dengan ids hasil findMany.
     expect(prisma.userBirthdayTreat.updateMany).toHaveBeenCalledWith({
-      where: { user_birthday_id: { in: ["treat-a", "treat-b"] } },
+      where: { user_birthday_id: "treat-a", status: "claimed", expired_at: null },
       data: { status: "expired_redeem_timeout", expired_at: NOW },
     });
 
@@ -206,10 +207,10 @@ describe("expireOldBirthdayTreats - SKENARIO 2 (redeem timeout 7 hari)", () => {
 
     expect(prisma.promoCode.update).not.toHaveBeenCalled();
     expect(deactivatePromoCode).not.toHaveBeenCalled();
-    expect(result.redeem_expired).toBe(1);
+    expect(result.redeem_expired).toBe(0);
   });
 
-  test("error deactivate Runchise ditelan deactivatePromoCodeById, tidak reject", async () => {
+  test("failed remote deactivation stays retryable and is reported", async () => {
     prisma.userBirthdayTreat.findMany.mockImplementation(({ where }) =>
       where.status === "claimed"
         ? [
@@ -225,8 +226,9 @@ describe("expireOldBirthdayTreats - SKENARIO 2 (redeem timeout 7 hari)", () => {
 
     const result = await expireOldBirthdayTreats({ now: NOW });
 
-    expect(result.redeem_expired).toBe(1);
-    expect(result.success).toBe(true); // error ditelan oleh deactivatePromoCodeById
+    expect(result.redeem_expired).toBe(0);
+    expect(result.success).toBe(false);
+    expect(prisma.userBirthdayTreat.updateMany).not.toHaveBeenCalled();
   });
 
   test("findMany redeem gagal -> tercatat di errors tanpa throw", async () => {

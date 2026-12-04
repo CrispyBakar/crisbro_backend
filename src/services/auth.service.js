@@ -1,3 +1,6 @@
+const safeLogger = require("../lib/safeLogger");
+const { createReference, checkReference, activationError } = require("../lib/activationReference");
+const { limitActivation } = require("../lib/activationRateLimit");
 const crypto = require("node:crypto");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
@@ -18,7 +21,6 @@ const { findCustomerByPhone, createCustomer } = require("./runchise.service");
 const {
   generateSaleTransactionsFromRunchise,
 } = require("./saleTransaction.service");
-const { generateRandomUniqueCode } = require("../utils/generateReferralCode");
 const { notifyStaffSafely } = require("./push.service");
 const { parseDate } = require("../utils/datetime");
 
@@ -280,95 +282,24 @@ async function registerUser(data) {
     return { user: createdUser, referral: createdReferral };
   });
 
-  // Generate no reference for activation user
-  const noRef = generateRandomUniqueCode(10);
-
-  let code;
-  let exist = true;
-  while (exist) {
-    code = generateRandomUniqueCode(10);
-    exist = await prisma.user.findUnique({ where: { no_referensi: code } });
-  }
-
-  await prisma.user.update({
-    where: { user_id: user.user_id },
-    data: {
-      no_referensi: code,
-    },
-  });
-
-  const userWithReference = await prisma.user.update({
-    where: { user_id: user.user_id },
-    data: { no_referensi: code },
-    select: {
-      user_id: true,
-      email: true,
-      username: true,
-      phone: true,
-      role: true,
-      email_verified: true,
-      referral_code: true,
-      no_referensi: true,
-      phone_verified: true,
-      status: true,
-      created_at: true,
-      updated_at: true,
-    },
-  });
-
-  // await deliverEmailVerificationSafely({
-  //   to: userWithReference.email,
-  //   name: data.name,
-  //   token: verification.token,
-  //   expiresAt: verification.expiresAt,
-  // });
-
-  const defaultText = `AKTIVASI CRISBRO\nHarap kirim pesan ini tanpa merubah apapun.\nNo.ref:${userWithReference.no_referensi}`;
-
-  return { user: userWithReference, referral, text: defaultText };
+  const issued = await sendUserReferenceCode(user.user_id);
+  return { ...issued, referral };
 }
 
 async function sendUserReferenceCode(userId) {
-  if (!userId) throw new AuthServiceError(400, "user_id is required");
-
+  if (!userId) throw activationError();
   const user = await prisma.user.findUnique({ where: { user_id: userId } });
-  if (!user) throw new AuthServiceError(404, "User not found");
-
-  const noRef = generateRandomUniqueCode(10);
-
-  let code;
-  let exist = true;
-  while (exist) {
-    code = generateRandomUniqueCode(10);
-    exist = await prisma.user.findUnique({ where: { no_referensi: code } });
-  }
-
-  // Hanya kolom aman yang dikembalikan: password_hash dan token verifikasi/
-  // reset tidak boleh ikut ke response controller (endpoint /send-otp).
-  const userReference = await prisma.user.update({
-    where: { user_id: userId },
-    data: {
-      no_referensi: code,
-    },
-    select: {
-      user_id: true,
-      email: true,
-      username: true,
-      phone: true,
-      role: true,
-      email_verified: true,
-      referral_code: true,
-      no_referensi: true,
-      phone_verified: true,
-      status: true,
-      created_at: true,
-      updated_at: true,
-    },
+  if (!user || user.status !== "active" || user.phone_verified) throw activationError();
+  await limitActivation("issue", [`user:${userId}`, `phone:${normalizePhone(user.phone)}`]);
+  const reference = createReference(userId, user.phone);
+  const changed = await prisma.user.updateMany({
+    where: { user_id: userId, phone: user.phone, phone_verified: false, status: "active" },
+    data: { no_referensi: reference.hash },
   });
-
-  const defaultText = `AKTIVASI CRISBRO\nHarap kirim pesan ini tanpa merubah apapun.\nNo.ref:${userReference.no_referensi}`;
-
-  return { user: userReference, text: defaultText };
+  if (!changed.count) throw activationError();
+  const { password_hash, email_verification_token, email_verification_expires, forgot_password_token, ...safeUser } = user;
+  return { user: { ...safeUser, no_referensi: reference.token },
+    text: `AKTIVASI CRISBRO\nHarap kirim pesan ini tanpa merubah apapun.\nNo.ref:${reference.token}` };
 }
 
 async function notifyMarketingAboutReferral(userId) {
@@ -418,16 +349,17 @@ async function verifyUserPhone({ raw_phone, noRef }) {
 
   const phone = normalizePhone(raw_phone);
 
-  const user = await prisma.user.findUnique({
-    where: { phone: phone, no_referensi: noRef },
+  await limitActivation("verify", [`phone:${phone}`]);
+  const user = await prisma.user.findFirst({ where: { phone: { in: phoneVariants(phone) } } });
+  if (!user) throw activationError();
+  await limitActivation("verify", [`user:${user.user_id}`]);
+  const hash = checkReference(noRef, user.user_id, phone);
+  const changed = await prisma.user.updateMany({
+    where: { user_id: user.user_id, phone: user.phone, no_referensi: hash, phone_verified: false, status: "active" },
+    data: { phone_verified: true, no_referensi: null },
   });
-
-  if (!user) throw new AuthServiceError(404, "User not found");
-
-  const verifiedUser = await prisma.user.update({
-    where: { user_id: user.user_id },
-    data: { phone_verified: true },
-  });
+  if (!changed.count) throw activationError();
+  const verifiedUser = { ...user, phone_verified: true, no_referensi: null };
 
   // NOTIFY TO ADMIN
   await notifyMarketingAboutReferral(user.user_id);
@@ -441,7 +373,7 @@ async function verifyUserPhone({ raw_phone, noRef }) {
   try {
     await generateSaleTransactionsFromRunchise(customer?.customer_id);
   } catch (error) {
-    throw new AuthServiceError(400, error.message);
+    throw new AuthServiceError(502, "Transaction synchronization failed");
   }
 
   return verifiedUser;
@@ -511,11 +443,11 @@ async function authenticateUser(
   });
   if (!user) throw new AuthServiceError(401, INVALID_CREDENTIALS_MESSAGE);
 
-  if (user.status !== "active") {
-    throw new AuthServiceError(
+  if (!require("../lib/accountPolicy").isAccountActive(user)) {
+    throw Object.assign(new AuthServiceError(
       403,
       "Akun Anda belum diaktifkan. Hubungi Admin untuk mengaktifkan akun.",
-    );
+    ), { code: "ACCOUNT_INACTIVE" });
   }
 
   const sessionPolicy = getSessionPolicy(user.role);
@@ -689,12 +621,10 @@ async function requestPasswordReset(rawEmail) {
     });
 
     if (result?.skipped) {
-      console.warn(
-        `Email reset password tidak dikirim ke ${user.email}: ${result.reason}`,
-      );
+      safeLogger.warn("services.auth.service:624");
     }
   } catch (error) {
-    console.error(`Gagal mengirim email reset password ke ${user.email}:`, error);
+    safeLogger.error("services.auth.service:629", error);
   }
 }
 

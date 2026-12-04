@@ -1,3 +1,4 @@
+const safeLogger = require("../../lib/safeLogger");
 require("dotenv").config({ quiet: true });
 
 const { Worker } = require("bullmq");
@@ -149,16 +150,10 @@ const workerDaily = new Worker(
         await updateCustomerPointHistory(customer.customer_id);
 
         updated++;
-        console.info(
-          "[customer-point-daily] Updated customer & history point: ",
-          customer.phone_number,
-        );
+        safeLogger.info("jobs.customer-sync.worker:152", customer.phone_number);
       } catch (error) {
         failed++;
-        console.error(
-          `Gagal sync point customer ${customer.customer_id} (phone: ${customer.phone_number}):`,
-          error.message,
-        );
+        safeLogger.error("jobs.customer-sync.worker:158", error);
       }
     }
 
@@ -171,35 +166,33 @@ const workerDaily = new Worker(
 );
 
 workerDaily.on("error", (error) => {
-  console.error("Customer sync history point error: ", error);
+  safeLogger.error("jobs.customer-sync.worker:174", error);
 });
 
 workerDaily.on("failed", (job, error) => {
-  console.error(`Customer point daily job ${job?.id} gagal: ${error}`);
+  safeLogger.error("jobs.customer-sync.worker:178");
 });
 
 workerDaily.on("completed", (job, result) => {
-  console.info(
-    `Customer sync point history completed: ${JSON.stringify(result)}`,
-  );
+  safeLogger.info("jobs.customer-sync.worker:182");
 });
 
 registeredCustomerSyncPointHistory()
   .then(() => {
-    console.log("Customer sync point aktif setiap 1 hari sekali.");
+    safeLogger.log("jobs.customer-sync.worker:189");
   })
   .catch((error) => {
-    console.error("Gagal sync point scheduler: ", error);
+    safeLogger.error("jobs.customer-sync.worker:192", error);
     process.exit(1);
   });
 
 worker.on("error", (error) => {
-  console.error("Customer sync worker error:", error);
+  safeLogger.error("jobs.customer-sync.worker:197", error);
 });
 
 worker.on("completed", (job, result) => {
   if (result?.skipped) return;
-  console.info("[sale-webhook] Worker selesai memproses event", {
+  safeLogger.info("jobs.customer-sync.worker:202", {
     job: job.name,
     jobId: job.id,
     transactionId: result?.transactionId ?? job.data.id,
@@ -208,7 +201,7 @@ worker.on("completed", (job, result) => {
 });
 
 worker.on("failed", (job, error) => {
-  console.error("[sale-webhook] Worker gagal memproses event", {
+  safeLogger.error("jobs.customer-sync.worker:211", {
     job: job?.name,
     jobId: job?.id,
     transactionId: job?.data?.transaction?.id ?? job?.data?.id,
@@ -219,9 +212,9 @@ worker.on("failed", (job, error) => {
 
 removeLegacyCustomerSyncScheduler()
   .then(() => {
-    console.log("Worker webhook sale transaction aktif.");
+    safeLogger.log("jobs.customer-sync.worker:222");
   })
   .catch((error) => {
-    console.error("Gagal menghapus scheduler polling customer sync:", error);
+    safeLogger.error("jobs.customer-sync.worker:225", error);
     process.exit(1);
   });

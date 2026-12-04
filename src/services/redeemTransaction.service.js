@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const prisma = require("../lib/prisma");
 const Prisma = require("@prisma/client");
 const {
@@ -54,10 +55,7 @@ async function cancelRedeem({
       }),
     ]);
   } catch (error) {
-    console.error(
-      `Gagal membatalkan redeem ${redeem_transaction_id}, perlu dicek manual`,
-      error,
-    );
+    safeLogger.error("services.redeemTransaction.service:57", error);
   }
 }
 
@@ -78,10 +76,7 @@ async function wasPointDeducted(runchise_customer_id, redeem_transaction_id) {
       );
       if (deducted) return true;
     } catch (error) {
-      console.error(
-        `Gagal mengecek riwayat poin Runchise untuk redeem ${redeem_transaction_id}`,
-        error,
-      );
+      safeLogger.error("services.redeemTransaction.service:81", error);
     }
   }
 
@@ -336,10 +331,7 @@ async function redeemLoyaltyVoucher(user_id, loyalty_product_id) {
       // poin sudah terpotong. Redeem dipertahankan: mengembalikan poin di
       // sini bisa membuat customer kehilangan poin di Runchise tanpa voucher.
       if (error.code === DEDUCTION_UNKNOWN) {
-        console.error(
-          `[redeem:unconfirmed] Redeem ${result.redeem_transaction_id} (customer Runchise ${customer.runchise_id}, ${result.points_spent} poin) belum terkonfirmasi terpotong di Runchise, perlu dicek manual`,
-          error,
-        );
+        safeLogger.error("services.redeemTransaction.service:339", error);
         return result;
       }
 
@@ -450,7 +442,7 @@ async function claimGeneralPromo(user_id, promo_id) {
         promo_code: result.promo_code, redeem_transaction_id: result.redeem_transaction_id });
     } catch (error) {
       if (error.code === DEDUCTION_UNKNOWN) {
-        console.error(`[general:unconfirmed] Redeem ${result.redeem_transaction_id} perlu diperiksa`, error);
+        safeLogger.error("services.redeemTransaction.service:453", error);
         return result;
       }
       await cancelRedeem({ redeem_transaction_id: result.redeem_transaction_id, promo_code_id,

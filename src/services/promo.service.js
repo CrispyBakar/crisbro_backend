@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const { configureGeneralPromo } = require("../validation/promo/general-promo");
 const {
   createPromo,
@@ -521,7 +522,7 @@ async function savePromo(
 
     return finalPromo;
   } catch (cause) {
-    console.error("Failed to save promo", cause);
+    safeLogger.error("services.promo.service:524", cause);
     throw promoError(
       "PROMO_PERSIST_FAILED",
       "Gagal menyimpan promo di database",

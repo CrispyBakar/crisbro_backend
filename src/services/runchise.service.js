@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const prisma = require("../lib/prisma");
 const dotenv = require("dotenv");
 const axios = require("axios");
@@ -87,7 +88,7 @@ async function generateAllCustomerHasPoint() {
 
     return customerFilter;
   } catch (error) {
-    console.log(error);
+    safeLogger.log("services.runchise.service:90", error);
     if (axios.isAxiosError(error)) {
       const message = error.response?.data?.message
         ? JSON.stringify(error.response.data.message)
@@ -151,7 +152,7 @@ async function updateCustomer(
   } catch (error) {
     // error.response kosong bila gagalnya bukan dari respons Runchise
     // (validasi di atas, timeout, jaringan)
-    console.log(error.response?.data ?? error.message);
+    safeLogger.log("services.runchise.service:154", error);
     if (axios.isAxiosError(error)) {
       const message = error.response?.data?.message
         ? JSON.stringify(error.response.data.message)
@@ -186,7 +187,7 @@ async function activateCustomer(
 
     return true;
   } catch (error) {
-    console.log(error.response.data);
+    safeLogger.log("services.runchise.service:189", error);
     if (axios.isAxiosError(error)) {
       const message = error.response?.data?.message
         ? JSON.stringify(error.response.data.message)
@@ -221,7 +222,7 @@ async function deactivateCustomer(
 
     return true;
   } catch (error) {
-    console.log(error.response.data);
+    safeLogger.log("services.runchise.service:224", error);
     if (axios.isAxiosError(error)) {
       const message = error.response?.data?.message
         ? JSON.stringify(error.response.data.message)
@@ -411,17 +412,13 @@ async function generateLoyaltyProducts() {
       const product_id = productIdByRunchiseId.get(loyalty_product.product_id);
 
       if (!product_id) {
-        console.warn(
-          `Loyalty product ${loyalty_product.id} dilewati: product ${loyalty_product.product_id} tidak ditemukan di Runchise`,
-        );
+        safeLogger.warn("services.runchise.service:414");
         continue;
       }
 
       // product_id is unique on LoyaltyProduct
       if (usedProductIds.has(product_id)) {
-        console.warn(
-          `Loyalty product ${loyalty_product.id} dilewati: product ${loyalty_product.product_id} sudah dipakai loyalty product lain`,
-        );
+        safeLogger.warn("services.runchise.service:422");
         continue;
       }
       usedProductIds.add(product_id);
@@ -621,9 +618,7 @@ async function retryRunchiseRequest(
       if (attempt > retries || !isRetryableRunchiseError(error)) break;
 
       const delay = baseDelayMs * 2 ** (attempt - 1);
-      console.warn(
-        `[${label}] Percobaan ${attempt}/${retries} gagal (${error.code || error.response?.status || error.message}), retry dalam ${delay}ms...`,
-      );
+      safeLogger.warn("services.runchise.service:624");
       await sleep(delay);
     }
   }
@@ -768,9 +763,7 @@ async function getWithRetry(url) {
       }
 
       const delay = 3000 * 2 ** attempt; // 3s, 6s, 12s
-      console.log(
-        `Runchise ${status} pada ${url}, retry ${attempt + 1}/${MAX_RETRIES} dalam ${delay / 1000} detik`,
-      );
+      safeLogger.log("services.runchise.service:771");
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
@@ -844,10 +837,7 @@ async function getListSaleTransactionSummary(lastIdsByLocation = {}) {
         updatedLastIds[location_id] = newestIdThisRun;
       }
     } catch (error) {
-      console.log(
-        `Gagal fetch sale transactions summary location ${location_id}:`,
-        error.message,
-      );
+      safeLogger.log("services.runchise.service:847", error);
       continue;
     }
   }

@@ -15,6 +15,7 @@ const successRequest = ({
 };
 
 const badRequest = ({ res, code, error }) => {
+  if (Number(code) >= 500) return respondWithServerError(res, { statusCode: code }, "Request failed");
   const errorId = crypto.randomBytes(4).toString("hex");
 
   if (!error) error = `Error Bad Request with status code ${code}`;

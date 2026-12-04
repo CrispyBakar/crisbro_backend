@@ -1,3 +1,4 @@
+const safeLogger = require("../../lib/safeLogger");
 require("dotenv").config({ quiet: true });
 
 const { Worker } = require("bullmq");
@@ -19,21 +20,21 @@ const worker = new Worker(
   // (penanda di Redis), jadi job bisa dijalankan ulang tanpa spam.
   async () => {
     // 1. Expiredkan birthday treats yang sudah lewat masa berlakunya
-    console.log("[birthday] Memproses expired birthday treats...");
+    safeLogger.log("jobs.customer-birthday.worker:22");
     const expiredResult = await expireOldBirthdayTreats();
-    console.log(`[birthday] Expired result: ${JSON.stringify(expiredResult)}`);
+    safeLogger.info("birthday.expiration.completed", { count: expiredResult.unclaimed_expired + expiredResult.redeem_expired, failed: expiredResult.errors.length });
 
     // 2. Proses pemberian birthday treat (voucher) ke customer yang berulang tahun
     //    Dilakukan SEBELUM mengirim greeting, supaya voucher sudah tersedia
     //    saat customer menerima notifikasi
-    console.log("[birthday] Memproses birthday treats...");
+    safeLogger.log("jobs.customer-birthday.worker:29");
     const treatResult = await processBirthdayTreats();
-    console.log(`[birthday] Treat result: ${JSON.stringify(treatResult)}`);
+    safeLogger.info("birthday.allocation.completed", { total: treatResult.total_customers, count: treatResult.success, failed: treatResult.failed, skipped: treatResult.skipped });
 
     // 3. Kirim ucapan ulang tahun + info voucher
-    console.log("[birthday] Mengirim ucapan ulang tahun...");
+    safeLogger.log("jobs.customer-birthday.worker:34");
     const greetingResult = await sendBirthdayGreetings();
-    console.log(`[birthday] Greeting result: ${JSON.stringify(greetingResult)}`);
+    safeLogger.info("birthday.greetings.completed", greetingResult);
 
     // Return combined result
     return {
@@ -49,24 +50,22 @@ const worker = new Worker(
 );
 
 worker.on("error", (error) => {
-  console.error("Customer birthday worker error:", error);
+  safeLogger.error("jobs.customer-birthday.worker:52", error);
 });
 
 worker.on("failed", (job, error) => {
-  console.error(`Customer birthday job ${job?.id} gagal:`, error);
+  safeLogger.error("jobs.customer-birthday.worker:56", error);
 });
 
 worker.on("completed", (job, result) => {
-  console.info(`[birthday] selesai: ${JSON.stringify(result)}`);
+  safeLogger.info("jobs.customer-birthday.worker:60");
 });
 
 registerCustomerBirthdayScheduler()
   .then(() => {
-    console.log(
-      `Customer birthday scheduler aktif dengan pattern ${CUSTOMER_BIRTHDAY_PATTERN} (${CUSTOMER_BIRTHDAY_TZ}).`,
-    );
+    safeLogger.log("jobs.customer-birthday.worker:65");
   })
   .catch((error) => {
-    console.error("Gagal mendaftarkan customer birthday scheduler:", error);
+    safeLogger.error("jobs.customer-birthday.worker:70", error);
     process.exit(1);
   });

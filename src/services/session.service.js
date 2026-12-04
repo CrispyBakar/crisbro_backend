@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const prisma = require("../lib/prisma");
 const { parseDate } = require("../utils/datetime");
 const { hashSessionToken } = require("../lib/sessionToken");
@@ -46,12 +47,12 @@ async function createSession({
 async function findActiveSession(token, userId) {
   const session = await prisma.session.findUnique({
     where: { token_hash: hashSessionToken(token) },
-    include: { user: { select: { user_id: true, role: true } } },
+    include: { user: { select: { user_id: true, role: true, status: true, customer: { select: { status: true } } } } },
   });
 
   if (!session || session.user_id !== userId) return null;
 
-  if (session.expires_at.getTime() <= Date.now()) {
+  if (!require("../lib/accountPolicy").isAccountActive(session.user) || session.expires_at.getTime() <= Date.now()) {
     await prisma.session
       .delete({ where: { session_id: session.session_id } })
       .catch(() => {});
@@ -75,15 +76,15 @@ async function touchSession(session, { role, tokenExpMs }) {
   if (!nextExpiry) return;
 
   try {
-    await prisma.session.update({
-      where: { session_id: session.session_id },
+    await prisma.session.updateMany({
+      where: { session_id: session.session_id, expires_at: { gt: new Date() }, user: { status: "active", role } },
       data: { expires_at: nextExpiry, last_used_at: new Date() },
     });
   } catch (error) {
     // Sesi bisa saja baru di-logout oleh request paralel (P2025). Gagal
     // memperpanjang tidak boleh menggagalkan request yang sudah sah.
     if (error?.code !== "P2025") {
-      console.error("Gagal memperpanjang sesi:", error);
+      safeLogger.error("services.session.service:86", error);
     }
   }
 }

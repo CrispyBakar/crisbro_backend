@@ -1,3 +1,4 @@
+const safeLogger = require("../src/lib/safeLogger");
 // Backfill sekali jalan untuk kolom poin SaleTransaction (point_from_transaction, total_point,
 // earned_point, redeemed_point, available_point) yang tersimpan NULL karena
 // mapping lama membaca dari level atas transaksi, bukan dari `metadata`.
@@ -16,12 +17,12 @@ async function main() {
   const limit = limitArg ? Number(limitArg.split("=")[1]) : undefined;
 
   const summary = await backfillSaleTransactionPoints({ dryRun, limit });
-  console.log(JSON.stringify(summary, null, 2));
+  safeLogger.info("backfill.completed", summary);
 }
 
 main()
   .catch((error) => {
-    console.error(error);
+    safeLogger.error("backfill.failed", error);
     process.exitCode = 1;
   })
   .finally(() => prisma.$disconnect());

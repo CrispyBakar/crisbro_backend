@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 // Mengimpor library JWT dan fungsi untuk mengambil JWT_SECRET
 const jwt = require("jsonwebtoken");
 const getJwtSecret = require("../lib/jwtSecret");
@@ -25,7 +26,7 @@ const auth = async (req, res, next) => {
   // Jika token tidak ditemukan, akses ditolak
   if (!token) {
     return res.status(401).json({
-      message: "Unauthorized",
+      message: "Unauthorized", code: "AUTH_REQUIRED",
     });
   }
 
@@ -49,13 +50,13 @@ const auth = async (req, res, next) => {
     // Menangani jika token sudah kedaluwarsa
     if (error.name === "TokenExpiredError") {
       return res.status(401).json({
-        message: "Token expired",
+        message: "Token expired", code: "SESSION_INVALID",
       });
     }
 
     // Menangani token yang tidak valid
     return res.status(401).json({
-      message: "Invalid or expired token",
+      message: "Invalid or expired token", code: "SESSION_INVALID",
     });
   }
 
@@ -71,11 +72,11 @@ const auth = async (req, res, next) => {
     return next(error);
   }
 
-  if (!session) {
+  if (!session || session.user.role !== decoded.role) {
     if (cookieToken) clearSessionCookie(res);
     return res
       .status(401)
-      .json({ message: "Sesi berakhir, silakan login kembali" });
+      .json({ message: "Sesi berakhir, silakan login kembali", code: "SESSION_INVALID" });
   }
 
   const { user } = session;
@@ -128,7 +129,7 @@ const requireValidPhone = async (req, res, next) => {
 
     return next();
   } catch (error) {
-    console.log(error);
+    safeLogger.log("middleware.authMiddleware:131", error);
     return res.status(500).json({
       message: "Unhandled error",
     });

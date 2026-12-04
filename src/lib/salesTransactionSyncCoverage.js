@@ -1,4 +1,4 @@
-async function syncSalesAcrossLocations({ locationIds, syncLocation, logger = console }) {
+async function syncSalesAcrossLocations({ locationIds, syncLocation, logger = require("./safeLogger") }) {
   const summary = {
     status: 'completed',
     locations_total: locationIds.length,
@@ -30,7 +30,7 @@ async function syncSalesAcrossLocations({ locationIds, syncLocation, logger = co
       const message = error instanceof Error ? error.message : String(error);
       summary.locations_failed++;
       summary.failures.push({ location_id: locationId, error: message });
-      logger.error(`[runchise-sync:sales] outlet ${locationId} failed:`, message);
+      logger.error("runchise.sync.failed", { status: 502 }, error);
     }
   }
 

@@ -554,6 +554,8 @@ model BannerClicked {
   @@index([user_id])
 }
 
+// Active promo-code uniqueness is a partial index in 20261204000000_security_invariants.
+// Do not replace it with @unique: expired_unclaimed codes can be reused.
 model UserBirthdayTreat {
   user_birthday_id    String  @id @default(uuid())
   customer_id         String

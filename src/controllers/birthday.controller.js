@@ -62,7 +62,7 @@ async function promoCodeInformation(req, res) {
     badRequest({ res, code: 422, error: "promoCodeId is required" });
 
   try {
-    const promo = await getBirthdayPromoInformation(promo_code_id);
+    const promo = await getBirthdayPromoInformation(promo_code_id, req.user.user_id);
 
     return successRequest({
       res,

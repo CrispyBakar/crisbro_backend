@@ -19,8 +19,7 @@ const { rows } = await client.query(`
          l.mode,
          a.state,
          a.backend_start,
-         a.state_change,
-         left(a.query, 60) AS query
+         a.state_change
   FROM pg_locks l
   LEFT JOIN pg_stat_activity a ON a.pid = l.pid
   WHERE l.locktype = 'advisory'

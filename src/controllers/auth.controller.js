@@ -43,6 +43,7 @@ function serializeAuthUser(user) {
     forgot_password_token,
     ...safeUser
   } = user;
+  if (!/^[a-f0-9]{64}\.[a-z0-9]{1,11}$/.test(safeUser.no_referensi || "")) delete safeUser.no_referensi;
   if (safeUser.email === null) delete safeUser.email;
   if (safeUser.phone_number === null) delete safeUser.phone_number;
 
@@ -67,11 +68,13 @@ function serializeAuthUser(user) {
 function handleAuthError(res, error, context) {
   if (
     error instanceof AuthServiceError ||
-    error instanceof EmailVerificationError
+    error instanceof EmailVerificationError ||
+    (error.expose === true && error.code?.startsWith("ACTIVATION_"))
   ) {
     return res.status(error.statusCode).json({
       success: false,
       message: error.message,
+      ...(error.code ? { code: error.code } : {}),
       ...(error.details ? { errors: error.details } : {}),
     });
   }

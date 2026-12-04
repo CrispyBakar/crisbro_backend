@@ -1,3 +1,4 @@
+const safeLogger = require("../../lib/safeLogger");
 const crypto = require("crypto");
 const axios = require("axios");
 const dotenv = require("dotenv").config();
@@ -53,7 +54,7 @@ async function generateToken({ refresh_token }) {
       },
     });
   } catch (error) {
-    console.log(error.response.data);
+    safeLogger.log("integration.qontak.qontak.integration:56", error);
     throw new Error(error.response?.data || error.message);
   }
 }
@@ -117,7 +118,7 @@ async function sendVerificationWhatsapp({ toNumber, toName, token }) {
 
     return response.data;
   } catch (error) {
-    console.log(error.response.data);
+    safeLogger.log("integration.qontak.qontak.integration:120", error);
     throw new Error(error?.response?.data || error.message);
   }
 }
@@ -143,7 +144,7 @@ async function sendMessageViaBot({ room_id, type = "text", text }) {
 
     return response.data;
   } catch (error) {
-    console.log(error.response.data?.error);
+    safeLogger.log("integration.qontak.qontak.integration:146", error);
     throw new Error(error?.response?.data.error || error.message);
   }
 }

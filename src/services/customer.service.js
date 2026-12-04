@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const prisma = require("../lib/prisma");
 const { parseDate } = require("../utils/datetime");
 const { normalizePhone, phoneVariants } = require("../lib/phoneNumber");
@@ -224,7 +225,7 @@ async function updateCustomerById(customer_id, payload) {
     }
 
     // Email hanya diupdate di tabel User ketika nilainya berubah; wajib unik
-    const emailChanged = Boolean(email && email !== customer.user.email);
+    const emailChanged = Boolean(email && email !== customer.user?.email);
 
     if (emailChanged) {
       const existingUser = await prisma.user.findFirst({
@@ -293,7 +294,7 @@ async function updateCustomerById(customer_id, payload) {
 
     let updated;
     try {
-      if (phoneChanged || emailChanged) {
+      if (phoneChanged || emailChanged || data.status !== undefined) {
         updated = await prisma.$transaction(async (tx) => {
           const updatedCustomer =
             Object.keys(data).length > 0
@@ -307,7 +308,7 @@ async function updateCustomerById(customer_id, payload) {
           if (phoneChanged) {
             Object.assign(userData, {
               phone: nextPhone,
-              status: "inactive",
+              no_referensi: null,
               phone_verified: false,
             });
           }
@@ -316,11 +317,14 @@ async function updateCustomerById(customer_id, payload) {
             Object.assign(userData, { email: email }, verification.fields);
           }
 
-          await tx.user.update({
-            where: { user_id: customer.user_id },
-            data: userData,
-          });
-
+          if (customer.user_id) {
+            if (Object.keys(userData).length) {
+              await tx.user.update({ where: { user_id: customer.user_id }, data: userData });
+            }
+            if (phoneChanged || data.status !== undefined) {
+              await tx.session.deleteMany({ where: { user_id: customer.user_id } });
+            }
+          }
           return updatedCustomer;
         });
       } else {
@@ -330,10 +334,7 @@ async function updateCustomerById(customer_id, payload) {
         });
       }
     } catch (localError) {
-      console.error(
-        `CRITICAL: Runchise updated but local DB failed for customer_id=${customer_id}`,
-        localError,
-      );
+      safeLogger.error("services.customer.service:334", localError);
       throw localError;
     }
 
@@ -528,9 +529,10 @@ async function changeStatusCustomer(customer_id, status) {
     }
 
     // Sinkronkan status ke DB lokal setelah Runchise berhasil
-    return prisma.customer.update({
-      where: { customer_id: customer_id },
-      data: { status },
+    return prisma.$transaction(async (tx) => {
+      const result = await tx.customer.update({ where: { customer_id }, data: { status } });
+      if (customer.user_id) await tx.session.deleteMany({ where: { user_id: customer.user_id } });
+      return result;
     });
   } catch (error) {
     throw error instanceof Error ? error : new Error(String(error));
@@ -602,10 +604,7 @@ async function adjustPointCustomer(customer_id, { point, type, notes }) {
 
     return { customer: updated, synced: true };
   } catch (error) {
-    console.error(
-      `[adjust-point] poin customer ${customer_id} sudah diubah di Runchise, tapi sinkron lokal gagal:`,
-      error,
-    );
+    safeLogger.error("services.customer.service:607", error);
     return { customer, synced: false };
   }
 }

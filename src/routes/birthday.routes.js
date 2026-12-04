@@ -17,6 +17,6 @@ router.post(
   claimCustomerBirthdayTreatController,
 );
 // Get Promo information terms and contions
-router.get("/promo/promoCode/:promoCodeId", auth, promoCodeInformation);
+router.get("/promo/promoCode/:promoCodeId", auth, requireRole("customer"), promoCodeInformation);
 
 module.exports = router;

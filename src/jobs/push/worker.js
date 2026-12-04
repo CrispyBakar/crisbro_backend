@@ -1,3 +1,4 @@
+const safeLogger = require("../../lib/safeLogger");
 const dotenv = require("dotenv").config();
 
 const { Worker } = require("bullmq");
@@ -11,26 +12,24 @@ const worker = new Worker("push-broadcast", () => processPendingBroadcasts(), {
 });
 
 worker.on("error", (error) => {
-  console.error("Push broadcast worker error:", error);
+  safeLogger.error("jobs.push.worker:14", error);
 });
 
 worker.on("completed", (job, result) => {
   if (result?.processed?.length) {
-    console.info(
-      `[push] broadcast terkirim: ${JSON.stringify(result?.processed)}`,
-    );
+    safeLogger.info("jobs.push.worker:19");
   }
 });
 
 worker.on("failed", (job, error) => {
-  console.error(`Push broadcast job ${job?.id} gagal:`, error);
+  safeLogger.error("jobs.push.worker:26", error);
 });
 
 registerPushBroadcastScheduler()
   .then(() =>
-    console.log("Push broadcast worker aktif, cek antrean tiap 30 detik."),
+    safeLogger.log("jobs.push.worker:31"),
   )
   .catch((error) => {
-    console.error("Gagal mendaftarkan push broadcast scheduler:", error);
+    safeLogger.error("jobs.push.worker:34", error);
     process.exit(1);
   });

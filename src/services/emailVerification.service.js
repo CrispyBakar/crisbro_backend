@@ -1,3 +1,4 @@
+const safeLogger = require("../lib/safeLogger");
 const crypto = require("node:crypto");
 const prisma = require("../lib/prisma");
 const { sendEmailVerificationEmail } = require("./email.service");
@@ -69,7 +70,7 @@ async function deliverEmailVerification({ to, name, token, expiresAt }) {
   });
 
   if (result?.skipped) {
-    console.warn(`Email verifikasi tidak dikirim ke ${to}: ${result.reason}`);
+    safeLogger.warn("services.emailVerification.service:72");
   }
 
   return result;
@@ -85,7 +86,7 @@ async function deliverEmailVerificationSafely(payload) {
     const result = await deliverEmailVerification(payload);
     return Boolean(result?.sent);
   } catch (error) {
-    console.error(`Gagal mengirim email verifikasi ke ${payload.to}:`, error);
+    safeLogger.error("services.emailVerification.service:88", error);
     return false;
   }
 }
